@@ -230,6 +230,16 @@
     #btn-back .label { font-size: 11px; }
     #btn-back:active { transform: translateY(2px); box-shadow: 0 1px 0 rgba(0,0,0,.12); }
 
+    #btn-debug {
+      position: absolute; top: calc(var(--safe-top) + 12px); right: 12px;
+      width: 40px; height: 40px; border-radius: 50%; border: 0; background: rgba(255,255,255,.6);
+      font-size: 18px; opacity: .35; z-index: 2; cursor: pointer; padding: 0;
+    }
+    #btn-debug.on { opacity: 1; background: #fff; box-shadow: 0 2px 0 rgba(0,0,0,.12); }
+    #btn-play.busy { opacity: .7; }
+    #btn-play.busy .play-arrow { animation: spin 0.9s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
     .rotate-hint {
       display: none;
       position: fixed;
@@ -285,6 +295,7 @@
       <span class="icon">✏️</span>
       <span class="label">Tegn</span>
     </button>
+    <button type="button" id="btn-debug" aria-label="Vis ledd">🦴</button>
   </div>
 
   <div class="rotate-hint" id="rotate-hint">
@@ -292,6 +303,8 @@
     <div>Snu telefonen</div>
   </div>
 
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort.min.js" defer></script>
+  <script src="heuristic.js"></script>
   <script>
   (function () {
     "use strict";
@@ -299,9 +312,10 @@
     /* ============================================================
        Barnetegnespill prototype v2
        Paper / marker world (Bluey doodle style).
-       One continuous canvas, invisible bone regions, faint joints.
-       Skeleton: upright cartoon dog (big head, squat body, short
-       limbs, tail). Later hooks: drawn physics, feelings.
+       One blank canvas: the child draws freely. On "Gå!" the figure's
+       head, arms, legs (and tail) are found automatically (in-browser:
+       AI pose model when loaded, else a stroke/mask skeleton heuristic),
+       the drawing is cut into parts, rigged and walked.
        ============================================================ */
 
     const COLORS = [
@@ -322,10 +336,7 @@
     const TEX_SCALE = 2;
     const OVERLAP = 32;
 
-    /* —— Bluey-style upright dog skeleton (template space) ——
-       Big head (~42% of height), short squat torso, short arms
-       and legs, tail out to the right. Joints: neck, shoulders,
-       hips, tail base. */
+    /* —— Default doodle dog (template space), shown if the canvas is empty —— */
     const J = {
       crown:     { x: 200, y: 52 },
       neck:      { x: 200, y: 240 },
@@ -342,32 +353,6 @@
       tailTip:   { x: 318, y: 292 }
     };
 
-    const PARTS = [
-      { id: "head",  a: J.crown,     b: J.neck,     radius: 96, pivot: J.neck },
-      { id: "torso", a: J.neck,      b: J.hip,      radius: 62, pivot: J.hip },
-      { id: "armL",  a: J.shoulderL, b: J.handL,    radius: 34, pivot: J.shoulderL },
-      { id: "armR",  a: J.shoulderR, b: J.handR,    radius: 34, pivot: J.shoulderR },
-      { id: "legL",  a: J.hipL,      b: J.footL,    radius: 34, pivot: J.hipL },
-      { id: "legR",  a: J.hipR,      b: J.footR,    radius: 34, pivot: J.hipR },
-      { id: "tail",  a: J.tailBase,  b: J.tailTip,  radius: 26, pivot: J.tailBase }
-    ];
-    const PART_BY_ID = Object.fromEntries(PARTS.map((p) => [p.id, p]));
-    const FOOT_OFFSET = J.footL.y - J.hip.y;
-
-    const VISIBLE_JOINTS = [
-      J.neck, J.shoulderL, J.shoulderR, J.hipL, J.hipR, J.tailBase
-    ];
-    const BONE_LINES = [
-      [J.neck, J.hip],
-      [J.shoulderL, J.shoulderR],
-      [J.hipL, J.hipR],
-      [J.shoulderL, J.handL],
-      [J.shoulderR, J.handR],
-      [J.hipL, J.footL],
-      [J.hipR, J.footR],
-      [J.tailBase, J.tailTip]
-    ];
-
     /* ----------------------------- state ----------------------------- */
 
     const state = {
@@ -376,6 +361,9 @@
       nextStrokeId: 1,
       current: null,
       textures: {},
+      rig: null,
+      busy: false,
+      debug: /[?&]debug/.test(location.search),
       screen: "draw",
       worldX: 0,
       walkTime: 0,
@@ -402,19 +390,6 @@
       const len2 = abx * abx + aby * aby || 1;
       const t = clamp(((p.x - a.x) * abx + (p.y - a.y) * aby) / len2, 0, 1);
       return Math.hypot(p.x - (a.x + t * abx), p.y - (a.y + t * aby));
-    }
-
-    function assignPart(p) {
-      let best = "torso", bestScore = Infinity;
-      for (const part of PARTS) {
-        const score = distToSeg(p, part.a, part.b) / part.radius;
-        if (score < bestScore) { bestScore = score; best = part.id; }
-      }
-      return best;
-    }
-
-    function distToPart(p, part) {
-      return distToSeg(p, part.a, part.b);
     }
 
     /* ----------------------------- marker strokes ----------------------------- */
@@ -464,15 +439,6 @@
       const list = state.strokes.slice();
       if (state.current && state.current.points.length) list.push(state.current);
       return list;
-    }
-
-    function partHasStrokes(partId) {
-      for (const s of allStrokes()) {
-        for (const p of s.points) {
-          if (assignPart(p) === partId) return true;
-        }
-      }
-      return false;
     }
 
     /* ----------------------------- default doodle dog ----------------------------- */
@@ -558,60 +524,203 @@
       ctx.restore();
     }
 
-    /* ----------------------------- bake part textures ----------------------------- */
+    /* ----------------------------- automatic figure recognition ----------------------------- */
+    // 1) The drawing is rasterised. 2) Joints are found in the browser: the AI pose model
+    // (Animated Drawings' pose estimator as ONNX, runs offline once cached) if it has loaded,
+    // otherwise a stroke/mask skeleton heuristic (heuristic.js). A tail is found from the
+    // skeleton. 3) Every drawn pixel is given to its nearest bone -> part textures. 4) Parts
+    // are walked with a small hierarchy (torso -> head/arms/tail, hips -> thigh -> shin).
+    // If nothing sensible is found, the whole drawing hops as one piece.
 
-    function collectStrokeSlices(part) {
-      // For each stroke, keep runs of points that belong to this part
-      // or sit in the overlap margin, with a 1-point pad so lines stay continuous.
-      const slices = [];
-      for (const s of allStrokes()) {
-        const pts = s.points;
-        if (!pts.length) continue;
-        const keep = pts.map((p) =>
-          assignPart(p) === part.id || distToPart(p, part) < OVERLAP
-        );
-        let i = 0;
-        while (i < pts.length) {
-          if (!keep[i]) { i++; continue; }
-          let j = i;
-          while (j < pts.length && keep[j]) j++;
-          const from = Math.max(0, i - 1);
-          const to = Math.min(pts.length, j + 1);
-          slices.push({ color: s.color, width: s.width, points: pts.slice(from, to) });
-          i = j;
-        }
-      }
-      return slices;
+    const RS = 1.5;                                   // raster px per template unit for detection
+    const RW = Math.round(TEMPLATE.w * RS), RH = Math.round(TEMPLATE.h * RS);
+    const AI = { promise: null, session: null, failed: false };
+
+    function warmUpAI() {
+      if (AI.promise || AI.failed) return AI.promise;
+      AI.promise = (async () => {
+        for (let i = 0; i < 100 && !window.ort; i++) await new Promise((r) => setTimeout(r, 100));
+        if (!window.ort) throw new Error("onnxruntime not available (offline?)");
+        ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/";
+        ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 2) : 1;
+        AI.session = await ort.InferenceSession.create("models/pose.onnx", { executionProviders: ["wasm"] });
+        return AI.session;
+      })().catch((err) => { console.warn("AI model unavailable, using heuristic:", err); AI.failed = true; AI.session = null; });
+      return AI.promise;
+    }
+    state.ai = AI;
+
+    function paintDrawing(ctx, k) {
+      // paints the current drawing (or the default doodle dog) in template space scaled by k
+      ctx.save();
+      ctx.scale(k, k);
+      const strokes = allStrokes();
+      if (strokes.length) for (const s of strokes) paintMarker(ctx, s.points, s.color, s.width);
+      else for (const id of ["tail", "legL", "legR", "torso", "armL", "armR", "head"]) drawDefaultPart(ctx, id);
+      ctx.restore();
     }
 
-    function bakePart(part) {
-      const w = Math.round(TEMPLATE.w * TEX_SCALE);
-      const h = Math.round(TEMPLATE.h * TEX_SCALE);
-      let c = state.textures[part.id];
-      if (!c) {
-        c = document.createElement("canvas");
-        state.textures[part.id] = c;
-      }
-      if (c.width !== w || c.height !== h) {
-        c.width = w;
-        c.height = h;
-      }
-      const ctx = c.getContext("2d");
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, w, h);
-      ctx.scale(TEX_SCALE, TEX_SCALE);
-
-      if (!partHasStrokes(part.id)) {
-        drawDefaultPart(ctx, part.id);
-      } else {
-        const slices = collectStrokeSlices(part);
-        for (const sl of slices) paintMarker(ctx, sl.points, sl.color, sl.width);
-      }
-      return c;
+    function rasterise() {
+      const c = document.createElement("canvas");
+      c.width = RW; c.height = RH;
+      const ctx = c.getContext("2d", { willReadFrequently: true });
+      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, RW, RH);
+      paintDrawing(ctx, RS);
+      const d = ctx.getImageData(0, 0, RW, RH).data, m = new Uint8Array(RW * RH);
+      for (let i = 0; i < RW * RH; i++) if (Math.min(d[4 * i], d[4 * i + 1], d[4 * i + 2]) < 215) m[i] = 1;
+      return { canvas: c, mask: m };
     }
 
-    function bakeAll() {
-      for (const p of PARTS) bakePart(p);
+    async function aiPose(canvas, bb) {
+      const [x0, y0, x1, y1] = bb;
+      const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+      let w = x1 - x0 + 1, h = y1 - y0 + 1;
+      if (w / h > 192 / 256) h = w * 256 / 192; else w = h * 192 / 256;
+      w *= 1.25; h *= 1.25;
+      const bx0 = cx - w / 2, by0 = cy - h / 2;
+      const c = document.createElement("canvas"); c.width = 192; c.height = 256;
+      const cc = c.getContext("2d", { willReadFrequently: true });
+      cc.fillStyle = "#fff"; cc.fillRect(0, 0, 192, 256);
+      const sc = 192 / w; cc.drawImage(canvas, -bx0 * sc, -by0 * sc, RW * sc, RH * sc);
+      const d = cc.getImageData(0, 0, 192, 256).data, N = 256 * 192, x = new Float32Array(3 * N);
+      const M = [0.485, 0.456, 0.406], S = [0.229, 0.224, 0.225];
+      for (let i = 0; i < N; i++) for (let k = 0; k < 3; k++) x[k * N + i] = (d[4 * i + k] / 255 - M[k]) / S[k];
+      const t0 = performance.now();
+      const out = await AI.session.run({ input: new ort.Tensor("float32", x, [1, 3, 256, 192]) });
+      const ms = performance.now() - t0;
+      const hm = out.heatmaps.data, kp = [];
+      for (let j = 0; j < 17; j++) {
+        const off = j * 64 * 48; let bi = 0, bv = -1e9;
+        for (let i = 0; i < 64 * 48; i++) if (hm[off + i] > bv) { bv = hm[off + i]; bi = i; }
+        const yy = Math.floor(bi / 48), xx = bi % 48, v = (a, b) => hm[off + b * 48 + a];
+        let fx = xx, fy = yy;
+        if (xx > 0 && xx < 47) fx += 0.25 * Math.sign(v(xx + 1, yy) - v(xx - 1, yy));
+        if (yy > 0 && yy < 63) fy += 0.25 * Math.sign(v(xx, yy + 1) - v(xx, yy - 1));
+        kp.push([bx0 + (fx + 0.5) * w / 48, by0 + (fy + 0.5) * h / 64, bv]);
+      }
+      return { kp, ms };
+    }
+
+    function plausible(kp, bb, needScore) {
+      if (!kp) return false;
+      if (needScore) { let s = 0; for (const p of kp) s += p[2]; if (s / 17 < 0.35) return false; }
+      const y = (i) => kp[i][1], H = bb[3] - bb[1] + 1;
+      const hipY = (y(11) + y(12)) / 2, shY = (y(5) + y(6)) / 2;
+      if (!(y(0) < hipY && shY < hipY)) return false;
+      if (y(15) < y(11) - 0.05 * H || y(16) < y(12) - 0.05 * H) return false;
+      if (hipY - y(0) < 0.15 * H) return false;
+      return true;
+    }
+
+    async function detectFigure() {
+      const { canvas, mask } = rasterise();
+      const t0 = performance.now();
+      const heur = window.detectSkeleton ? detectSkeleton(mask, RW, RH) : null;
+      const heurMs = performance.now() - t0;
+      if (!heur || !heur.bbox) return { mode: "blob", why: "tom tegning" };
+      const bb = heur.bbox;
+      let kp = null, method = "", ms = heurMs;
+      if (AI.session) {
+        try {
+          const r = await aiPose(canvas, bb);
+          if (plausible(r.kp, bb, true)) { kp = r.kp; method = "AI"; ms = r.ms; }
+        } catch (err) { console.warn(err); }
+      }
+      if (!kp && heur.kp && plausible(heur.kp, bb, false)) { kp = heur.kp; method = "regler"; }
+      if (!kp) return { mode: "blob", why: "fant ingen kropp", bbox: bb.map((v) => v / RS) };
+      let tail = window.findTail ? findTail(heur, kp) : null;
+      if (!tail && method === "regler" && heur.tail) tail = { tip: heur.tail, base: heur.tailBase };
+      const T = (p) => ({ x: p[0] / RS, y: p[1] / RS, ok: p[2] === undefined || p[2] > 0 });
+      return {
+        mode: "rig", method, ms, kp: kp.map(T),
+        tail: tail ? { base: T(tail.base), tip: T(tail.tip) } : null,
+        bbox: bb.map((v) => v / RS)
+      };
+    }
+
+    function segDist(p, a, b) {
+      const abx = b.x - a.x, aby = b.y - a.y, l2 = abx * abx + aby * aby || 1;
+      const t = clamp(((p.x - a.x) * abx + (p.y - a.y) * aby) / l2, 0, 1);
+      return Math.hypot(p.x - (a.x + t * abx), p.y - (a.y + t * aby));
+    }
+    const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+    const lerpP = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+    function inQuad(p, q) {   // q: convex polygon (any winding)
+      let sign = 0;
+      for (let i = 0; i < q.length; i++) {
+        const a = q[i], b = q[(i + 1) % q.length];
+        const c = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+        if (c !== 0) { if (sign && Math.sign(c) !== sign) return false; sign = Math.sign(c); }
+      }
+      return true;
+    }
+
+    function makeRig(det) {
+      const k = det.kp;
+      const R = {
+        mode: "rig", method: det.method, ms: det.ms, bbox: det.bbox,
+        head: k[0], shL: k[5], shR: k[6], elL: k[7], elR: k[8], wrL: k[9], wrR: k[10],
+        hipL: k[11], hipR: k[12], knL: k[13], knR: k[14], anL: k[15], anR: k[16], tail: det.tail
+      };
+      R.neck = mid(R.shL, R.shR);
+      R.pelvis = mid(R.hipL, R.hipR);
+      const hn = { x: R.head.x - R.neck.x, y: R.head.y - R.neck.y };
+      R.bones = [
+        { id: "head",  a: lerpP(R.neck, R.head, 0.45), b: { x: R.head.x + hn.x * 0.6, y: R.head.y + hn.y * 0.6 }, w: 1.7 },
+        { id: "torso", a: R.neck, b: R.pelvis, w: 1.35 },
+        { id: "torso", a: R.shL, b: R.shR, w: 1.35 },
+        { id: "torso", a: R.hipL, b: R.hipR, w: 1.35 },
+        { id: "uarmL", a: R.shL, b: R.elL, w: 1 }, { id: "larmL", a: R.elL, b: R.wrL, w: 1 },
+        { id: "uarmR", a: R.shR, b: R.elR, w: 1 }, { id: "larmR", a: R.elR, b: R.wrR, w: 1 },
+        { id: "thighL", a: R.hipL, b: R.knL, w: 1 }, { id: "shinL", a: R.knL, b: R.anL, w: 1 },
+        { id: "thighR", a: R.hipR, b: R.knR, w: 1 }, { id: "shinR", a: R.knR, b: R.anR, w: 1 }
+      ];
+      if (R.tail) R.bones.push({ id: "tail", a: R.tail.base, b: R.tail.tip, w: 1 });
+      // limbs the heuristic could not find stay part of the torso
+      for (const b of R.bones) if (b.id !== "head" && b.id !== "torso" && b.id !== "tail" && !(b.a.ok && b.b.ok)) b.id = "torso";
+      R.torsoQuad = [R.shL, R.shR, R.hipR, R.hipL];
+      return R;
+    }
+
+    function bakeParts(rig) {
+      const TS = TEX_SCALE, w = Math.round(TEMPLATE.w * TS), h = Math.round(TEMPLATE.h * TS);
+      const src = document.createElement("canvas"); src.width = w; src.height = h;
+      const sctx = src.getContext("2d", { willReadFrequently: true });
+      paintDrawing(sctx, TS);
+      state.textures = {};
+      if (rig.mode !== "rig") { state.textures.all = src; return; }
+      const sd = sctx.getImageData(0, 0, w, h).data;
+      const ids = [...new Set(rig.bones.map((b) => b.id))];
+      const bufs = Object.fromEntries(ids.map((id) => [id, new Uint8ClampedArray(w * h * 4)]));
+      const bones = rig.bones;
+      const headR = Math.hypot(rig.head.x - rig.neck.x, rig.head.y - rig.neck.y);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const i = 4 * (y * w + x); if (sd[i + 3] < 6) continue;
+        const p = { x: x / TS, y: y / TS };
+        let best = "torso", bs = Infinity;
+        for (const b of bones) { const d = segDist(p, b.a, b.b) / b.w; if (d < bs) { bs = d; best = b.id; } }
+        // inside the torso outline, limbs only keep pixels very close to their bone
+        if (best !== "head" && best !== "torso" && inQuad(p, rig.torsoQuad) && bs > headR * 0.12) best = "torso";
+        const o = bufs[best]; o[i] = sd[i]; o[i + 1] = sd[i + 1]; o[i + 2] = sd[i + 2]; o[i + 3] = sd[i + 3];
+      }
+      for (const id of ids) {
+        const c = document.createElement("canvas"); c.width = w; c.height = h;
+        c.getContext("2d").putImageData(new ImageData(bufs[id], w, h), 0, 0);
+        state.textures[id] = c;
+      }
+    }
+
+    async function buildRig() {
+      if (!AI.session && AI.promise && !AI.failed) {
+        // model still downloading: give it a moment, otherwise use the heuristic right away
+        await Promise.race([AI.promise, new Promise((r) => setTimeout(r, 1200))]);
+      }
+      const det = await detectFigure();
+      const rig = det.mode === "rig" ? makeRig(det) : det;
+      if (!rig.bbox) rig.bbox = [0, 0, TEMPLATE.w, TEMPLATE.h];
+      bakeParts(rig);
+      state.rig = rig;
+      return rig;
     }
 
     /* ----------------------------- draw screen ----------------------------- */
@@ -654,27 +763,6 @@
       ctx.translate(ox, oy);
       ctx.scale(scale, scale);
 
-      // Very faint bone lines, then joint dots
-      ctx.strokeStyle = "rgba(150, 145, 140, 0.22)";
-      ctx.lineWidth = 1.6;
-      ctx.lineCap = "round";
-      for (const [a, b] of BONE_LINES) {
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.stroke();
-      }
-      for (const j of VISIBLE_JOINTS) {
-        ctx.beginPath();
-        ctx.fillStyle = "rgba(140, 135, 130, 0.42)";
-        ctx.arc(j.x, j.y, 6, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.beginPath();
-        ctx.fillStyle = "rgba(255,255,255,0.7)";
-        ctx.arc(j.x, j.y, 2.2, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
       // All strokes unclipped — one continuous picture
       for (const s of allStrokes()) paintMarker(ctx, s.points, s.color, s.width);
 
@@ -687,6 +775,7 @@
       e.preventDefault();
       drawCanvas.setPointerCapture(e.pointerId);
       const t = eventToTemplate(e);
+      warmUpAI();
       state.current = {
         id: state.nextStrokeId++,
         color: state.color,
@@ -748,6 +837,10 @@
     });
     document.getElementById("btn-play").addEventListener("click", startWalk);
     document.getElementById("btn-back").addEventListener("click", stopWalk);
+    const dbgBtn = document.getElementById("btn-debug");
+    dbgBtn.classList.toggle("on", state.debug);
+    dbgBtn.addEventListener("click", () => { state.debug = !state.debug; dbgBtn.classList.toggle("on", state.debug); });
+    window.__game = state;   // for automated tests
 
     /* ----------------------------- walk screen ----------------------------- */
 
@@ -1008,68 +1101,118 @@
       drawGrass(ctx, camX, gy, w, h);
     }
 
-    /* ---- bouncy cartoon-dog walk ---- */
+    /* ---- walk the recognised figure ---- */
+
+    function rotAbout(ctx, p, a) {
+      if (!a) return;
+      ctx.translate(p.x, p.y); ctx.rotate(a); ctx.translate(-p.x, -p.y);
+    }
 
     function drawFigure(ctx, screenX) {
+      const rig = state.rig;
+      if (!rig) return;
       const gy = groundY();
-      const scale = FIG_SCALE * Math.min(1.12, walkLayout.h / 720);
+      const [bx0, by0, bx1, by1] = rig.bbox;
+      const figH = Math.max(40, by1 - by0);
+      const targetH = clamp(walkLayout.h * 0.3, 150, 300);
+      const figW = Math.max(40, bx1 - bx0);
+      let scale = Math.min(targetH / figH, (walkLayout.w * 0.45) / figW);
+      if (rig.mode !== "rig") scale = Math.min(scale, targetH * 0.55 / Math.max(figH, figW));
       const cycle = (state.worldX / STRIDE) * Math.PI;
       const swing = Math.sin(cycle);
-      const hop = Math.abs(Math.sin(cycle)) * 11;
-
-      const liftAmt = 20;
-      const liftL = Math.max(0, swing) * liftAmt;
-      const liftR = Math.max(0, -swing) * liftAmt;
-      const legAmp = 0.28;
-      const armAmp = 0.4;
-      const angleL = -Math.max(0, swing) * legAmp;
-      const angleR =  Math.max(0, -swing) * legAmp;
-
-      const footDownL = FOOT_OFFSET * Math.cos(angleL) - liftL;
-      const footDownR = FOOT_OFFSET * Math.cos(angleR) - liftR;
-      const plant = Math.max(footDownL, footDownR);
-
-      const angles = {
-        torso: swing * 0.04,
-        head:  swing * 0.07,
-        armL: -swing * armAmp,
-        armR:  swing * armAmp,
-        legL:  angleL,
-        legR:  angleR,
-        tail:  Math.sin(cycle * 2 + 0.3) * 0.55
-      };
-      const lifts = {
-        legL: -liftL,
-        legR: -liftR,
-        head: -hop * 0.08,
-        tail: Math.sin(cycle * 2) * 2
-      };
-
-      const hipScreen = {
-        x: screenX,
-        y: gy - plant * scale - hop + 4
-      };
-
-      const order = liftL >= liftR
-        ? ["tail", "armR", "legR", "torso", "legL", "armL", "head"]
-        : ["tail", "armL", "legL", "torso", "legR", "armR", "head"];
+      const hopPx = Math.abs(Math.sin(cycle)) * 9;
+      const T = (id) => state.textures[id];
+      const TW = TEMPLATE.w, TH = TEMPLATE.h;
+      const draw = (id) => { const t = T(id); if (t) ctx.drawImage(t, 0, 0, TW, TH); };
 
       ctx.save();
-      ctx.translate(hipScreen.x, hipScreen.y);
-      ctx.scale(scale, scale);
+      if (rig.mode !== "rig") {
+        // fallback: the whole drawing hops and squashes as one piece
+        const cx = (bx0 + bx1) / 2;
+        const squash = 1 + 0.06 * Math.cos(cycle * 2);
+        ctx.translate(screenX, gy + 4 - hopPx * 1.6);
+        ctx.scale(scale / squash, scale * squash);
+        ctx.rotate(swing * 0.05);
+        ctx.translate(-cx, -by1);
+        draw("all");
+        ctx.restore();
+        return;
+      }
 
-      for (const id of order) {
-        const part = PART_BY_ID[id];
-        const tex = state.textures[id];
-        if (!tex) continue;
-        const pv = part.pivot;
+      const legLen = Math.max(20, ((rig.anL.y - rig.hipL.y) + (rig.anR.y - rig.hipR.y)) / 2);
+      const liftL = Math.max(0, swing), liftR = Math.max(0, -swing);
+      const outL = rig.hipL.x >= rig.pelvis.x ? -1 : 1, outR = rig.hipR.x >= rig.pelvis.x ? -1 : 1;
+      const A = {
+        torso: swing * 0.035,
+        head: Math.sin(cycle + 0.6) * 0.07,
+        uarmL: swing * 0.5, larmL: swing * 0.25,
+        uarmR: swing * 0.5, larmR: swing * 0.25,
+        thighL: outL * liftL * 0.22, shinL: -outL * liftL * 0.25,
+        thighR: outR * liftR * 0.22, shinR: -outR * liftR * 0.25,
+        tail: Math.sin(cycle * 2 + 0.3) * 0.45
+      };
+      const lift = { L: liftL * legLen * 0.12, R: liftR * legLen * 0.12 };
+
+      ctx.translate(screenX, gy + 4 - hopPx);
+      ctx.scale(scale, scale);
+      ctx.translate(-rig.pelvis.x, -by1);
+
+      const dbg = state.debug;
+      const bone = (a, b, col) => {
+        if (!dbg) return;
+        ctx.save(); ctx.lineCap = "round"; ctx.strokeStyle = "rgba(230,0,180,.8)"; ctx.lineWidth = 4 / scale * 1.5;
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+        for (const p of [a, b]) { ctx.beginPath(); ctx.arc(p.x, p.y, 6 / scale * 1.5, 0, 7); ctx.fillStyle = col || "#2ea0ff"; ctx.fill(); }
+        ctx.restore();
+      };
+
+      const tailPart = () => {
+        if (!rig.tail) return;
+        ctx.save(); rotAbout(ctx, rig.tail.base, A.tail); draw("tail"); bone(rig.tail.base, rig.tail.tip, "#ffc400"); ctx.restore();
+      };
+      const leg = (s) => {
+        const hip = rig["hip" + s], kn = rig["kn" + s], an = rig["an" + s];
         ctx.save();
-        ctx.translate(pv.x - J.hip.x, pv.y - J.hip.y + (lifts[id] || 0));
-        ctx.rotate(angles[id] || 0);
-        ctx.drawImage(tex, -pv.x, -pv.y, TEMPLATE.w, TEMPLATE.h);
+        ctx.translate(0, -lift[s]);
+        rotAbout(ctx, hip, A["thigh" + s]); draw("thigh" + s); bone(hip, kn);
+        rotAbout(ctx, kn, A["shin" + s]); draw("shin" + s); bone(kn, an);
+        ctx.restore();
+      };
+      const arm = (s) => {
+        const sh = rig["sh" + s], el = rig["el" + s], wr = rig["wr" + s];
+        ctx.save();
+        rotAbout(ctx, sh, A["uarm" + s]); draw("uarm" + s); bone(sh, el, "#ff3b3b");
+        rotAbout(ctx, el, A["larm" + s]); draw("larm" + s); bone(el, wr, "#ff3b3b");
+        ctx.restore();
+      };
+
+      const back = liftL >= liftR ? "R" : "L", front = back === "R" ? "L" : "R";
+      ctx.save();
+      rotAbout(ctx, rig.pelvis, A.torso);
+      tailPart();
+      ctx.restore();
+      leg(back); leg(front);
+      ctx.save();
+      rotAbout(ctx, rig.pelvis, A.torso);
+      draw("torso"); bone(rig.neck, rig.pelvis, "#1db954");
+      arm(back);
+      ctx.save(); rotAbout(ctx, rig.neck, A.head); draw("head"); bone(rig.neck, rig.head, "#1db954"); ctx.restore();
+      arm(front);
+      ctx.restore();
+      ctx.restore();
+
+      if (dbg) {
+        ctx.save(); ctx.font = "600 14px Fredoka, sans-serif"; ctx.fillStyle = "#555";
+        ctx.fillText(rig.method === "AI" ? `AI-modell (${Math.round(rig.ms)} ms)` : `regelbasert (${Math.round(rig.ms)} ms)`, 90, 40);
         ctx.restore();
       }
-      ctx.restore();
+    }
+
+    function drawDebugLabel(ctx) {
+      const rig = state.rig;
+      if (!state.debug || !rig || rig.mode === "rig") return;
+      ctx.save(); ctx.font = "600 14px Fredoka, sans-serif"; ctx.fillStyle = "#555";
+      ctx.fillText("hel figur (" + (rig.why || "") + ")", 90, 40); ctx.restore();
     }
 
     function walkFrame(ts) {
@@ -1088,12 +1231,22 @@
       const camX = state.worldX - w * 0.36;
       drawWorld(ctx, camX);
       drawFigure(ctx, state.worldX - camX);
+      drawDebugLabel(ctx);
 
       state.walkRaf = requestAnimationFrame(walkFrame);
     }
 
-    function startWalk() {
-      bakeAll();
+    async function startWalk() {
+      if (state.busy) return;
+      state.busy = true;
+      document.getElementById("btn-play").classList.add("busy");
+      try { await buildRig(); } catch (err) {
+        console.error(err);
+        state.rig = { mode: "blob", why: "feil", bbox: [0, 0, TEMPLATE.w, TEMPLATE.h] };
+        try { bakeParts(state.rig); } catch (e2) { console.error(e2); }
+      }
+      state.busy = false;
+      document.getElementById("btn-play").classList.remove("busy");
       state.screen = "walk";
       state.worldX = 0;
       state.walkTime = 0;

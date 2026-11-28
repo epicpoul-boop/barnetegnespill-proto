@@ -1,6 +1,6 @@
 # Barnetegnespill — prototype
 
-Enkel nettprototype av et barnetegnespill for 3–6 år: tegn en figur på ett ark (med svakt synlige ledd), og se den gå gjennom et håndtegnet papirlandskap.
+Enkel nettprototype av et barnetegnespill for 3–6 år: tegn en figur fritt på et blankt ark, og se den gå gjennom et håndtegnet papirlandskap.
 
 ## Åpne
 
@@ -14,18 +14,23 @@ Laget for stående mobil (iPhone Safari). Fungerer også på datamaskin med mus.
 
 ## Slik virker det
 
-1. **Tegn** på ett sammenhengende ark. Skjelettet er bare svake ledd (hode, skuldre, hofter, hale) med proporsjoner som en stående tegneseriehund. Ingen synlige bokser.
+1. **Tegn** hva du vil på et blankt ark: en figur med hode, kropp, armer, bein og gjerne hale. Ingen skjelett eller hjelpelinjer.
 2. Velg farge. Én tynn tusjstrek. Angre og visk ut finnes nederst.
-3. Trykk **Gå!** — figuren går av seg selv mot høyre gjennom et papirlandskap (kullhills, krusedulle-gress, trær og blomster).
+3. Trykk **Gå!** Spillet finner selv hode, armer, bein (og hale), deler tegningen i deler og lar figuren gå mot høyre gjennom papirlandskapet.
 4. Trykk **Tegn** øverst til venstre for å tegne helten på nytt (strekene huskes).
+5. Den lille 🦴-knappen oppe til høyre (eller `?debug` i adressen) viser leddene som ble funnet.
 
-Hvis du ikke tegner noe, vises en enkel standardfigur så det likevel går an å gå.
+Hvis du ikke tegner noe, vises en enkel standardfigur. Hvis spillet ikke finner noen kropp (f.eks. bare en krusedull), hopper hele tegningen av gårde i ett stykke.
 
-Strekene fordeles usynlig til nærmeste ledd, med overlapping ved leddene, slik at tegningen ser ut som ett bilde og kan animeres uten harde kutt.
+### Automatisk gjenkjenning (alt skjer i nettleseren, gratis, ingen server)
+
+- **AI-modell** (`models/pose.onnx`, 45 MB): leddmodellen fra Metas [Animated Drawings](https://github.com/facebookresearch/AnimatedDrawings) (MIT-lisens), trent på barnetegninger, gjort om til ONNX og komprimert (int8). Kjøres med onnxruntime-web. Den lastes ned i bakgrunnen når barnet begynner å tegne, og bruker ca. 0,25–0,3 s per tegning.
+- **Regelbasert reserve** (`heuristic.js`, ingen nedlasting): tegningen gjøres om til en maske, lukkede former fylles, maska tynnes til et «skjelett», og hode (tykkeste ende), bein (nederste ender), armer og hale finnes fra endene. Brukes hvis modellen ikke er lastet ennå eller er offline, og til å finne halen (AI-modellen har ikke noe halepunkt).
+- Hver piksel i tegningen gis til nærmeste bein (hode, kropp, overarm, underarm, lår, legg, hale) og animeres med en enkel gange.
 
 ## Kode
 
-Alt ligger i én fil, `index.html` (ingen byggetrinn). Strukturen er laget for å kunne vokse senere (f.eks. tegnede klosser med fysikk som i Trine, og følelser).
+Spillet ligger i `index.html`, gjenkjenningen i `heuristic.js` og `models/pose.onnx` (ingen byggetrinn). Strukturen er laget for å kunne vokse senere (f.eks. tegnede klosser med fysikk som i Trine, og følelser).
 
 ## Utvikling
 
