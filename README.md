@@ -16,7 +16,7 @@ Laget for stående mobil (iPhone Safari). Fungerer også på datamaskin med mus.
 
 1. **Tegn** hva du vil på et blankt ark: en figur med hode, kropp, armer, bein og gjerne hale. Ingen skjelett eller hjelpelinjer.
 2. Velg farge. Én tynn tusjstrek. Angre og visk ut finnes nederst.
-3. Trykk **Gå!** Spillet finner selv hode, armer, bein (og hale), deler tegningen i deler og lar figuren gå mot høyre gjennom papirlandskapet.
+3. Trykk **Gå!** Spillet finner selv hode, armer, bein (og hale). Tegningen blir et enkelt bilde som wagger, hopper og svaier bortover, uten å dele seg opp.
 4. Trykk **Tegn** øverst til venstre for å tegne helten på nytt (strekene huskes).
 5. Den lille 🦴-knappen oppe til høyre (eller `?debug` i adressen) viser leddene som ble funnet.
 
@@ -26,7 +26,7 @@ Hvis du ikke tegner noe, vises en enkel standardfigur. Hvis spillet ikke finner 
 
 - **AI-modell** (`models/pose.onnx`, 45 MB): leddmodellen fra Metas [Animated Drawings](https://github.com/facebookresearch/AnimatedDrawings) (MIT-lisens), trent på barnetegninger, gjort om til ONNX og komprimert (int8). Kjøres med onnxruntime-web. Den lastes ned i bakgrunnen når barnet begynner å tegne, og bruker ca. 0,25–0,3 s per tegning.
 - **Regelbasert reserve** (`heuristic.js`, ingen nedlasting): tegningen gjøres om til en maske, lukkede former fylles, maska tynnes til et «skjelett», og hode (tykkeste ende), bein (nederste ender), armer og hale finnes fra endene. Brukes hvis modellen ikke er lastet ennå eller er offline, og til å finne halen (AI-modellen har ikke noe halepunkt).
-- Hver piksel i tegningen gis til nærmeste bein (hode, kropp, overarm, underarm, lår, legg, hale) og animeres med en enkel gange.
+- Hele tegningen ligger på et finmasket rutenett og bøyes mykt etter leddene (f.eks. armer og bein som svaier litt), med wagg, hopp og squash. Ingenting klippes opp, så det blir ingen sprekker. Hvis ingen kropp blir funnet, wagger og humper hele bildet likevel.
 
 ## Kode
 

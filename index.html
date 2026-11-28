@@ -315,7 +315,7 @@
        One blank canvas: the child draws freely. On "Gå!" the figure's
        head, arms, legs (and tail) are found automatically (in-browser:
        AI pose model when loaded, else a stroke/mask skeleton heuristic),
-       the drawing is cut into parts, rigged and walked.
+       then the whole drawing is walked as one picture on a soft mesh.
        ============================================================ */
 
     const COLORS = [
@@ -334,7 +334,6 @@
     const BRUSH = 8;
     const TEMPLATE = { w: 400, h: 520 };
     const TEX_SCALE = 2;
-    const OVERLAP = 32;
 
     /* —— Default doodle dog (template space), shown if the canvas is empty —— */
     const J = {
@@ -528,9 +527,9 @@
     // 1) The drawing is rasterised. 2) Joints are found in the browser: the AI pose model
     // (Animated Drawings' pose estimator as ONNX, runs offline once cached) if it has loaded,
     // otherwise a stroke/mask skeleton heuristic (heuristic.js). A tail is found from the
-    // skeleton. 3) Every drawn pixel is given to its nearest bone -> part textures. 4) Parts
-    // are walked with a small hierarchy (torso -> head/arms/tail, hips -> thigh -> shin).
-    // If nothing sensible is found, the whole drawing hops as one piece.
+    // skeleton. 3) The whole drawing is put on a grid mesh and softly skinned to those
+    // bones, so it waddles and hops as one picture with no seams.
+    // If nothing sensible is found, the same wobble-hop runs without limb motion.
 
     const RS = 1.5;                                   // raster px per template unit for detection
     const RW = Math.round(TEMPLATE.w * RS), RH = Math.round(TEMPLATE.h * RS);
@@ -645,16 +644,6 @@
     }
     const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
     const lerpP = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
-    function inQuad(p, q) {   // q: convex polygon (any winding)
-      let sign = 0;
-      for (let i = 0; i < q.length; i++) {
-        const a = q[i], b = q[(i + 1) % q.length];
-        const c = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
-        if (c !== 0) { if (sign && Math.sign(c) !== sign) return false; sign = Math.sign(c); }
-      }
-      return true;
-    }
-
     function makeRig(det) {
       const k = det.kp;
       const R = {
@@ -664,61 +653,289 @@
       };
       R.neck = mid(R.shL, R.shR);
       R.pelvis = mid(R.hipL, R.hipR);
-      const hn = { x: R.head.x - R.neck.x, y: R.head.y - R.neck.y };
-      R.bones = [
-        { id: "head",  a: lerpP(R.neck, R.head, 0.45), b: { x: R.head.x + hn.x * 0.6, y: R.head.y + hn.y * 0.6 }, w: 1.7 },
-        { id: "torso", a: R.neck, b: R.pelvis, w: 1.35 },
-        { id: "torso", a: R.shL, b: R.shR, w: 1.35 },
-        { id: "torso", a: R.hipL, b: R.hipR, w: 1.35 },
-        { id: "uarmL", a: R.shL, b: R.elL, w: 1 }, { id: "larmL", a: R.elL, b: R.wrL, w: 1 },
-        { id: "uarmR", a: R.shR, b: R.elR, w: 1 }, { id: "larmR", a: R.elR, b: R.wrR, w: 1 },
-        { id: "thighL", a: R.hipL, b: R.knL, w: 1 }, { id: "shinL", a: R.knL, b: R.anL, w: 1 },
-        { id: "thighR", a: R.hipR, b: R.knR, w: 1 }, { id: "shinR", a: R.knR, b: R.anR, w: 1 }
-      ];
-      if (R.tail) R.bones.push({ id: "tail", a: R.tail.base, b: R.tail.tip, w: 1 });
-      // limbs the heuristic could not find stay part of the torso
-      for (const b of R.bones) if (b.id !== "head" && b.id !== "torso" && b.id !== "tail" && !(b.a.ok && b.b.ok)) b.id = "torso";
-      R.torsoQuad = [R.shL, R.shR, R.hipR, R.hipL];
       return R;
     }
 
-    function bakeParts(rig) {
-      const TS = TEX_SCALE, w = Math.round(TEMPLATE.w * TS), h = Math.round(TEMPLATE.h * TS);
-      const src = document.createElement("canvas"); src.width = w; src.height = h;
+    const identM = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+    function mulM(A, B) {
+      return {
+        a: A.a * B.a + A.c * B.b,
+        b: A.b * B.a + A.d * B.b,
+        c: A.a * B.c + A.c * B.d,
+        d: A.b * B.c + A.d * B.d,
+        e: A.a * B.e + A.c * B.f + A.e,
+        f: A.b * B.e + A.d * B.f + A.f
+      };
+    }
+    function rotM(p, ang) {
+      if (!ang) return identM;
+      const c = Math.cos(ang), s = Math.sin(ang);
+      return {
+        a: c, b: s, c: -s, d: c,
+        e: p.x - c * p.x + s * p.y,
+        f: p.y - s * p.x - c * p.y
+      };
+    }
+    function appM(M, x, y) {
+      return [M.a * x + M.c * y + M.e, M.b * x + M.d * y + M.f];
+    }
+
+    // One texture + a grid mesh. Vertices are softly skinned to the detected
+    // bones (Gaussian / inverse-distance), so the drawing stays a single picture.
+    function bakeMesh(rig) {
+      const TS = TEX_SCALE;
+      const tw = Math.round(TEMPLATE.w * TS), th = Math.round(TEMPLATE.h * TS);
+      const src = document.createElement("canvas");
+      src.width = tw; src.height = th;
       const sctx = src.getContext("2d", { willReadFrequently: true });
       paintDrawing(sctx, TS);
-      state.textures = {};
-      if (rig.mode !== "rig") { state.textures.all = src; return; }
-      const sd = sctx.getImageData(0, 0, w, h).data;
-      const ids = [...new Set(rig.bones.map((b) => b.id))];
-      const bufs = Object.fromEntries(ids.map((id) => [id, new Uint8ClampedArray(w * h * 4)]));
-      const bones = rig.bones;
-      const headR = Math.hypot(rig.head.x - rig.neck.x, rig.head.y - rig.neck.y);
-      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-        const i = 4 * (y * w + x); if (sd[i + 3] < 6) continue;
-        const p = { x: x / TS, y: y / TS };
-        let best = "torso", bs = Infinity;
-        for (const b of bones) { const d = segDist(p, b.a, b.b) / b.w; if (d < bs) { bs = d; best = b.id; } }
-        // inside the torso outline, limbs only keep pixels very close to their bone
-        if (best !== "head" && best !== "torso" && inQuad(p, rig.torsoQuad) && bs > headR * 0.12) best = "torso";
-        const o = bufs[best]; o[i] = sd[i]; o[i + 1] = sd[i + 1]; o[i + 2] = sd[i + 2]; o[i + 3] = sd[i + 3];
+      rig.texture = src;
+      rig.mesh = null;
+
+      const [bx0, by0, bx1, by1] = rig.bbox;
+      const pad = 22;
+      const x0 = Math.max(0, bx0 - pad), y0 = Math.max(0, by0 - pad);
+      const x1 = Math.min(TEMPLATE.w, bx1 + pad), y1 = Math.min(TEMPLATE.h, by1 + pad);
+      const cols = 16, rows = 20;
+      const nV = (cols + 1) * (rows + 1);
+      const vx = new Float32Array(nV), vy = new Float32Array(nV);
+      const vu = new Float32Array(nV), vv = new Float32Array(nV);
+      for (let r = 0; r <= rows; r++) for (let c = 0; c <= cols; c++) {
+        const i = r * (cols + 1) + c;
+        const x = x0 + (x1 - x0) * (c / cols);
+        const y = y0 + (y1 - y0) * (r / rows);
+        vx[i] = x; vy[i] = y; vu[i] = x * TS; vv[i] = y * TS;
       }
-      for (const id of ids) {
-        const c = document.createElement("canvas"); c.width = w; c.height = h;
-        c.getContext("2d").putImageData(new ImageData(bufs[id], w, h), 0, 0);
-        state.textures[id] = c;
+
+      const img = sctx.getImageData(0, 0, tw, th).data;
+      const margin = Math.ceil(4 * TS);
+      function cellInk(c, r) {
+        const xa = Math.max(0, Math.floor(vu[r * (cols + 1) + c]) - margin);
+        const ya = Math.max(0, Math.floor(vv[r * (cols + 1) + c]) - margin);
+        const xb = Math.min(tw, Math.ceil(vu[(r + 1) * (cols + 1) + (c + 1)]) + margin);
+        const yb = Math.min(th, Math.ceil(vv[(r + 1) * (cols + 1) + (c + 1)]) + margin);
+        for (let y = ya; y < yb; y++) {
+          let o = (y * tw + xa) * 4 + 3;
+          for (let x = xa; x < xb; x++, o += 4) if (img[o] > 8) return true;
+        }
+        return false;
       }
+      const tris = [];
+      for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+        if (!cellInk(c, r)) continue;
+        const a = r * (cols + 1) + c, b = a + 1, d = a + cols + 1, e = d + 1;
+        tris.push(a, b, d, b, e, d);
+      }
+      if (!tris.length) {
+        // fallback: full grid so something still draws
+        for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+          const a = r * (cols + 1) + c, b = a + 1, d = a + cols + 1, e = d + 1;
+          tris.push(a, b, d, b, e, d);
+        }
+      }
+
+      const skin = new Float32Array(nV * 8);
+      const bones = [];
+      function addBone(index, a, b, sigma) {
+        if (!a || !b) return;
+        if (a.ok === false || b.ok === false) return;
+        bones.push({ index, a, b, sigma });
+      }
+      if (rig.mode === "rig") {
+        const figH = Math.max(40, by1 - by0);
+        addBone(0, rig.neck, rig.pelvis, 0.20 * figH);
+        addBone(0, rig.shL, rig.shR, 0.16 * figH);
+        addBone(0, rig.hipL, rig.hipR, 0.16 * figH);
+        addBone(1, rig.neck, rig.head, 0.22 * figH);
+        addBone(2, rig.shL, rig.elL, 0.11 * figH);
+        addBone(3, rig.elL, rig.wrL, 0.11 * figH);
+        addBone(4, rig.shR, rig.elR, 0.11 * figH);
+        addBone(5, rig.elR, rig.wrR, 0.11 * figH);
+        addBone(6, rig.hipL, rig.knL, 0.12 * figH);
+        addBone(7, rig.knL, rig.anL, 0.12 * figH);
+        addBone(8, rig.hipR, rig.knR, 0.12 * figH);
+        addBone(9, rig.knR, rig.anR, 0.12 * figH);
+        if (rig.tail) addBone(10, rig.tail.base, rig.tail.tip, 0.12 * figH);
+      }
+      rig.nBones = 11;
+      if (bones.length) {
+        const tmp = new Array(11);
+        for (let i = 0; i < nV; i++) {
+          for (let k = 0; k < 11; k++) tmp[k] = 0;
+          let sum = 0;
+          for (const b of bones) {
+            const d = distToSeg({ x: vx[i], y: vy[i] }, b.a, b.b);
+            const s = b.sigma || 20;
+            const w = Math.exp(-0.5 * (d / s) * (d / s));
+            tmp[b.index] += w; sum += w;
+          }
+          if (sum < 1e-6) { tmp[0] = 1; sum = 1; }
+          const order = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].sort((p, q) => tmp[q] - tmp[p]);
+          let s4 = 0;
+          for (let k = 0; k < 4; k++) s4 += tmp[order[k]];
+          if (s4 < 1e-8) { skin[i * 8] = 0; skin[i * 8 + 1] = 1; }
+          else {
+            for (let k = 0; k < 4; k++) {
+              skin[i * 8 + k * 2] = order[k];
+              skin[i * 8 + k * 2 + 1] = tmp[order[k]] / s4;
+            }
+          }
+        }
+      } else {
+        for (let i = 0; i < nV; i++) { skin[i * 8] = 0; skin[i * 8 + 1] = 1; }
+      }
+
+      rig.mesh = { vx, vy, vu, vv, skin, tris: new Uint16Array(tris), nV, nBones: 11 };
     }
+
+    function boneMats(rig, A) {
+      const M = new Array(11);
+      if (rig.mode !== "rig") {
+        for (let i = 0; i < 11; i++) M[i] = identM;
+        return M;
+      }
+      const torso = rotM(rig.pelvis, A.torso);
+      M[0] = torso;
+      M[1] = mulM(torso, rotM(rig.neck, A.head));
+      M[2] = mulM(torso, rotM(rig.shL, A.uarmL));
+      M[3] = mulM(M[2], rotM(rig.elL, A.larmL));
+      M[4] = mulM(torso, rotM(rig.shR, A.uarmR));
+      M[5] = mulM(M[4], rotM(rig.elR, A.larmR));
+      M[6] = rotM(rig.hipL, A.thighL);
+      M[7] = mulM(M[6], rotM(rig.knL, A.shinL));
+      M[8] = rotM(rig.hipR, A.thighR);
+      M[9] = mulM(M[8], rotM(rig.knR, A.shinR));
+      M[10] = rig.tail ? rotM(rig.tail.base, A.tail) : identM;
+      return M;
+    }
+
+    function skinPoint(mesh, i, M) {
+      const x = mesh.vx[i], y = mesh.vy[i], s = mesh.skin;
+      let ox = 0, oy = 0;
+      for (let k = 0; k < 4; k++) {
+        const w = s[i * 8 + k * 2 + 1];
+        if (!w) continue;
+        const m = M[s[i * 8 + k * 2]];
+        ox += w * (m.a * x + m.c * y + m.e);
+        oy += w * (m.b * x + m.d * y + m.f);
+      }
+      return [ox, oy];
+    }
+
+    function compileShader(gl, type, src) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { console.warn(gl.getShaderInfoLog(s)); return null; }
+      return s;
+    }
+
+    function initFigureGL() {
+      if (state.figGL !== undefined) return state.figGL;
+      const canvas = document.createElement("canvas");
+      const gl = canvas.getContext("webgl", {
+        alpha: true, premultipliedAlpha: true, antialias: true, preserveDrawingBuffer: true
+      });
+      if (!gl) { state.figGL = null; return null; }
+      const vs = compileShader(gl, gl.VERTEX_SHADER, [
+        "attribute vec2 a_pos,a_uv;",
+        "varying vec2 v_uv;",
+        "uniform vec2 u_size;",
+        "void main(){",
+        "  v_uv=a_uv;",
+        "  vec2 p=a_pos/u_size;",
+        "  gl_Position=vec4(p.x*2.0-1.0, 1.0-p.y*2.0, 0.0, 1.0);",
+        "}"
+      ].join("\n"));
+      const fs = compileShader(gl, gl.FRAGMENT_SHADER, [
+        "precision mediump float;",
+        "varying vec2 v_uv;",
+        "uniform sampler2D u_tex;",
+        "void main(){ gl_FragColor=texture2D(u_tex, v_uv); }"
+      ].join("\n"));
+      if (!vs || !fs) { state.figGL = null; return null; }
+      const prog = gl.createProgram();
+      gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) { state.figGL = null; return null; }
+      const posBuf = gl.createBuffer(), uvBuf = gl.createBuffer(), idxBuf = gl.createBuffer();
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.clearColor(0, 0, 0, 0);
+      state.figGL = {
+        canvas, gl, prog, posBuf, uvBuf, idxBuf, tex,
+        a_pos: gl.getAttribLocation(prog, "a_pos"),
+        a_uv: gl.getAttribLocation(prog, "a_uv"),
+        u_size: gl.getUniformLocation(prog, "u_size"),
+        texObj: null, nIdx: 0
+      };
+      return state.figGL;
+    }
+
+    function uploadFigureTexture(rig) {
+      const g = initFigureGL();
+      if (!g || !rig.texture) return;
+      const gl = g.gl;
+      const tw = rig.texture.width, th = rig.texture.height;
+      g.canvas.width = tw; g.canvas.height = th;
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.bindTexture(gl.TEXTURE_2D, g.tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, rig.texture);
+      g.texObj = rig.texture;
+      const mesh = rig.mesh;
+      if (!mesh) return;
+      const nV = mesh.nV, uv = new Float32Array(nV * 2);
+      for (let i = 0; i < nV; i++) { uv[i * 2] = mesh.vu[i] / tw; uv[i * 2 + 1] = mesh.vv[i] / th; }
+      gl.bindBuffer(gl.ARRAY_BUFFER, g.uvBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, uv, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, g.idxBuf);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.tris, gl.STATIC_DRAW);
+      g.nIdx = mesh.tris.length;
+    }
+
+    function renderFigureGL(rig, M) {
+      const g = state.figGL;
+      if (!g || !rig.mesh) return null;
+      const gl = g.gl, mesh = rig.mesh, nV = mesh.nV;
+      const pos = new Float32Array(nV * 2);
+      for (let i = 0; i < nV; i++) {
+        const p = skinPoint(mesh, i, M);
+        pos[i * 2] = p[0]; pos[i * 2 + 1] = p[1];
+      }
+      const tw = g.canvas.width, th = g.canvas.height;
+      gl.viewport(0, 0, tw, th);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.useProgram(g.prog);
+      gl.uniform2f(g.u_size, TEMPLATE.w, TEMPLATE.h);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, g.tex);
+      gl.bindBuffer(gl.ARRAY_BUFFER, g.posBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STREAM_DRAW);
+      gl.enableVertexAttribArray(g.a_pos);
+      gl.vertexAttribPointer(g.a_pos, 2, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, g.uvBuf);
+      gl.enableVertexAttribArray(g.a_uv);
+      gl.vertexAttribPointer(g.a_uv, 2, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, g.idxBuf);
+      gl.drawElements(gl.TRIANGLES, g.nIdx, gl.UNSIGNED_SHORT, 0);
+      return g.canvas;
+    }
+
 
     async function buildRig() {
       if (!AI.session && AI.promise && !AI.failed) {
-        // model still downloading: give it a moment, otherwise use the heuristic right away
         await Promise.race([AI.promise, new Promise((r) => setTimeout(r, 1200))]);
       }
       const det = await detectFigure();
       const rig = det.mode === "rig" ? makeRig(det) : det;
       if (!rig.bbox) rig.bbox = [0, 0, TEMPLATE.w, TEMPLATE.h];
-      bakeParts(rig);
+      bakeMesh(rig);
+      uploadFigureTexture(rig);
       state.rig = rig;
       return rig;
     }
@@ -1101,118 +1318,113 @@
       drawGrass(ctx, camX, gy, w, h);
     }
 
-    /* ---- walk the recognised figure ---- */
+    /* ---- walk the recognised figure as one wobbling picture ---- */
 
-    function rotAbout(ctx, p, a) {
-      if (!a) return;
-      ctx.translate(p.x, p.y); ctx.rotate(a); ctx.translate(-p.x, -p.y);
+    function walkPose(cycle) {
+      const swing = Math.sin(cycle);
+      const land = 1 - Math.abs(swing);
+      const land2 = land * land;
+      return {
+        hop: Math.abs(swing) * 10,
+        squashX: 1 + 0.08 * land2,
+        squashY: 1 - 0.07 * land2,
+        waddle: swing * 0.08,
+        lean: 0.04,
+        A: {
+          torso: swing * 0.05,
+          head: Math.sin(cycle + 0.7) * 0.09,
+          uarmL:  swing * 0.16, larmL:  swing * 0.09,
+          uarmR: -swing * 0.16, larmR: -swing * 0.09,
+          thighL:  swing * 0.13, shinL: -swing * 0.07,
+          thighR: -swing * 0.13, shinR:  swing * 0.07,
+          tail: Math.sin(cycle * 2 + 0.3) * 0.2
+        }
+      };
     }
 
     function drawFigure(ctx, screenX) {
       const rig = state.rig;
-      if (!rig) return;
+      if (!rig || !rig.texture) return;
       const gy = groundY();
       const [bx0, by0, bx1, by1] = rig.bbox;
       const figH = Math.max(40, by1 - by0);
-      const targetH = clamp(walkLayout.h * 0.3, 150, 300);
       const figW = Math.max(40, bx1 - bx0);
+      const targetH = clamp(walkLayout.h * 0.3, 150, 300);
       let scale = Math.min(targetH / figH, (walkLayout.w * 0.45) / figW);
       if (rig.mode !== "rig") scale = Math.min(scale, targetH * 0.55 / Math.max(figH, figW));
       const cycle = (state.worldX / STRIDE) * Math.PI;
-      const swing = Math.sin(cycle);
-      const hopPx = Math.abs(Math.sin(cycle)) * 9;
-      const T = (id) => state.textures[id];
-      const TW = TEMPLATE.w, TH = TEMPLATE.h;
-      const draw = (id) => { const t = T(id); if (t) ctx.drawImage(t, 0, 0, TW, TH); };
+      const pose = walkPose(cycle);
+      const cx = (bx0 + bx1) / 2;
 
       ctx.save();
-      if (rig.mode !== "rig") {
-        // fallback: the whole drawing hops and squashes as one piece
-        const cx = (bx0 + bx1) / 2;
-        const squash = 1 + 0.06 * Math.cos(cycle * 2);
-        ctx.translate(screenX, gy + 4 - hopPx * 1.6);
-        ctx.scale(scale / squash, scale * squash);
-        ctx.rotate(swing * 0.05);
-        ctx.translate(-cx, -by1);
-        draw("all");
-        ctx.restore();
-        return;
+      ctx.imageSmoothingEnabled = true;
+      if (ctx.imageSmoothingQuality) ctx.imageSmoothingQuality = "high";
+      ctx.translate(screenX, gy + 4 - pose.hop);
+      ctx.scale(scale * pose.squashX, scale * pose.squashY);
+      ctx.rotate(pose.lean + pose.waddle);
+      ctx.translate(-cx, -by1);
+
+      const M = boneMats(rig, pose.A);
+      let drawn = false;
+      if (rig.mode === "rig" && rig.mesh && initFigureGL()) {
+        const glCanvas = renderFigureGL(rig, M);
+        if (glCanvas) {
+          ctx.drawImage(glCanvas, 0, 0, TEMPLATE.w, TEMPLATE.h);
+          drawn = true;
+        }
       }
+      if (!drawn) ctx.drawImage(rig.texture, 0, 0, TEMPLATE.w, TEMPLATE.h);
 
-      const legLen = Math.max(20, ((rig.anL.y - rig.hipL.y) + (rig.anR.y - rig.hipR.y)) / 2);
-      const liftL = Math.max(0, swing), liftR = Math.max(0, -swing);
-      const outL = rig.hipL.x >= rig.pelvis.x ? -1 : 1, outR = rig.hipR.x >= rig.pelvis.x ? -1 : 1;
-      const A = {
-        torso: swing * 0.035,
-        head: Math.sin(cycle + 0.6) * 0.07,
-        uarmL: swing * 0.5, larmL: swing * 0.25,
-        uarmR: swing * 0.5, larmR: swing * 0.25,
-        thighL: outL * liftL * 0.22, shinL: -outL * liftL * 0.25,
-        thighR: outR * liftR * 0.22, shinR: -outR * liftR * 0.25,
-        tail: Math.sin(cycle * 2 + 0.3) * 0.45
-      };
-      const lift = { L: liftL * legLen * 0.12, R: liftR * legLen * 0.12 };
+      if (state.debug && rig.mode === "rig") {
+        const dot = (p, col, r) => {
+          ctx.beginPath(); ctx.arc(p[0], p[1], (r || 6) / scale, 0, 7);
+          ctx.fillStyle = col; ctx.fill();
+          ctx.lineWidth = 1.2 / scale; ctx.strokeStyle = "#000"; ctx.stroke();
+        };
+        const line = (a, b, col) => {
+          ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+          ctx.strokeStyle = col; ctx.lineWidth = 3.2 / scale; ctx.lineCap = "round"; ctx.stroke();
+        };
+        const P = (m, p) => appM(m, p.x, p.y);
+        const head = P(M[1], rig.head), neck = P(M[0], rig.neck), pel = P(M[0], rig.pelvis);
+        const shL = P(M[2], rig.shL), elL = P(M[2], rig.elL), wrL = P(M[3], rig.wrL);
+        const shR = P(M[4], rig.shR), elR = P(M[4], rig.elR), wrR = P(M[5], rig.wrR);
+        const hpL = P(M[6], rig.hipL), knL = P(M[6], rig.knL), anL = P(M[7], rig.anL);
+        const hpR = P(M[8], rig.hipR), knR = P(M[8], rig.knR), anR = P(M[9], rig.anR);
+        line(neck, pel, "rgba(29,185,84,.85)"); line(head, neck, "rgba(29,185,84,.85)");
+        line(shL, elL, "rgba(255,59,59,.85)"); line(elL, wrL, "rgba(255,59,59,.85)");
+        line(shR, elR, "rgba(46,160,255,.85)"); line(elR, wrR, "rgba(46,160,255,.85)");
+        line(hpL, knL, "rgba(255,59,59,.85)"); line(knL, anL, "rgba(255,59,59,.85)");
+        line(hpR, knR, "rgba(46,160,255,.85)"); line(knR, anR, "rgba(46,160,255,.85)");
+        if (rig.tail) { const tb = P(M[10], rig.tail.base), tt = P(M[10], rig.tail.tip); line(tb, tt, "rgba(255,196,0,.9)"); dot(tt, "#ffc400", 8); }
+        dot(head, "#1db954", 8); dot(neck, "#1db954", 5); dot(pel, "#1db954", 5);
+        [shL, elL, wrL, hpL, knL, anL].forEach((p) => dot(p, "#ff3b3b"));
+        [shR, elR, wrR, hpR, knR, anR].forEach((p) => dot(p, "#2ea0ff"));
+      }
+      ctx.restore();
 
-      ctx.translate(screenX, gy + 4 - hopPx);
-      ctx.scale(scale, scale);
-      ctx.translate(-rig.pelvis.x, -by1);
-
-      const dbg = state.debug;
-      const bone = (a, b, col) => {
-        if (!dbg) return;
-        ctx.save(); ctx.lineCap = "round"; ctx.strokeStyle = "rgba(230,0,180,.8)"; ctx.lineWidth = 4 / scale * 1.5;
-        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-        for (const p of [a, b]) { ctx.beginPath(); ctx.arc(p.x, p.y, 6 / scale * 1.5, 0, 7); ctx.fillStyle = col || "#2ea0ff"; ctx.fill(); }
-        ctx.restore();
-      };
-
-      const tailPart = () => {
-        if (!rig.tail) return;
-        ctx.save(); rotAbout(ctx, rig.tail.base, A.tail); draw("tail"); bone(rig.tail.base, rig.tail.tip, "#ffc400"); ctx.restore();
-      };
-      const leg = (s) => {
-        const hip = rig["hip" + s], kn = rig["kn" + s], an = rig["an" + s];
+      if (state.debug) {
         ctx.save();
-        ctx.translate(0, -lift[s]);
-        rotAbout(ctx, hip, A["thigh" + s]); draw("thigh" + s); bone(hip, kn);
-        rotAbout(ctx, kn, A["shin" + s]); draw("shin" + s); bone(kn, an);
-        ctx.restore();
-      };
-      const arm = (s) => {
-        const sh = rig["sh" + s], el = rig["el" + s], wr = rig["wr" + s];
-        ctx.save();
-        rotAbout(ctx, sh, A["uarm" + s]); draw("uarm" + s); bone(sh, el, "#ff3b3b");
-        rotAbout(ctx, el, A["larm" + s]); draw("larm" + s); bone(el, wr, "#ff3b3b");
-        ctx.restore();
-      };
-
-      const back = liftL >= liftR ? "R" : "L", front = back === "R" ? "L" : "R";
-      ctx.save();
-      rotAbout(ctx, rig.pelvis, A.torso);
-      tailPart();
-      ctx.restore();
-      leg(back); leg(front);
-      ctx.save();
-      rotAbout(ctx, rig.pelvis, A.torso);
-      draw("torso"); bone(rig.neck, rig.pelvis, "#1db954");
-      arm(back);
-      ctx.save(); rotAbout(ctx, rig.neck, A.head); draw("head"); bone(rig.neck, rig.head, "#1db954"); ctx.restore();
-      arm(front);
-      ctx.restore();
-      ctx.restore();
-
-      if (dbg) {
-        ctx.save(); ctx.font = "600 14px Fredoka, sans-serif"; ctx.fillStyle = "#555";
-        ctx.fillText(rig.method === "AI" ? `AI-modell (${Math.round(rig.ms)} ms)` : `regelbasert (${Math.round(rig.ms)} ms)`, 90, 40);
+        ctx.font = "600 14px Fredoka, sans-serif";
+        ctx.fillStyle = "#555";
+        const label = rig.mode !== "rig"
+          ? ("hel figur (" + (rig.why || "") + ")")
+          : (rig.method === "AI" ? "AI-modell (" + Math.round(rig.ms) + " ms)" : "regelbasert (" + Math.round(rig.ms) + " ms)");
+        ctx.fillText(label, 90, 40);
         ctx.restore();
       }
     }
 
-    function drawDebugLabel(ctx) {
-      const rig = state.rig;
-      if (!state.debug || !rig || rig.mode === "rig") return;
-      ctx.save(); ctx.font = "600 14px Fredoka, sans-serif"; ctx.fillStyle = "#555";
-      ctx.fillText("hel figur (" + (rig.why || "") + ")", 90, 40); ctx.restore();
+    function drawDebugLabel(ctx) { /* label is drawn inside drawFigure */ }
+
+    function renderWalk() {
+      const { w, h, dpr } = walkLayout;
+      const ctx = walkCtx;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      const camX = state.worldX - w * 0.36;
+      drawWorld(ctx, camX);
+      drawFigure(ctx, state.worldX - camX);
     }
 
     function walkFrame(ts) {
@@ -1222,19 +1434,11 @@
       state.lastTs = ts;
       state.walkTime += dt;
       state.worldX += WALK_SPEED * dt;
-
-      const { w, h, dpr } = walkLayout;
-      const ctx = walkCtx;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, w, h);
-
-      const camX = state.worldX - w * 0.36;
-      drawWorld(ctx, camX);
-      drawFigure(ctx, state.worldX - camX);
-      drawDebugLabel(ctx);
-
+      renderWalk();
       state.walkRaf = requestAnimationFrame(walkFrame);
     }
+
+    state.renderWalk = renderWalk;
 
     async function startWalk() {
       if (state.busy) return;
@@ -1243,7 +1447,7 @@
       try { await buildRig(); } catch (err) {
         console.error(err);
         state.rig = { mode: "blob", why: "feil", bbox: [0, 0, TEMPLATE.w, TEMPLATE.h] };
-        try { bakeParts(state.rig); } catch (e2) { console.error(e2); }
+        try { bakeMesh(state.rig); uploadFigureTexture(state.rig); } catch (e2) { console.error(e2); }
       }
       state.busy = false;
       document.getElementById("btn-play").classList.remove("busy");
