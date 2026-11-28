@@ -1,0 +1,1270 @@
+<!DOCTYPE html>
+<html lang="no">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#1c2f22" />
+  <meta name="description" content="Tegn helten din og se den gå gjennom trollnaturen." />
+  <title>Barnetegnespill</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ctext y='50' font-size='52'%3E🎨%3C/text%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --forest: #24382b;
+      --forest-dark: #16221a;
+      --moss: #3e6b45;
+      --paper: #f6eedc;
+      --paper-edge: #e2d4b8;
+      --ink: #3a2a1c;
+      --play: #5cbf6a;
+      --play-ink: #1d4a28;
+      --undo: #f0b14a;
+      --clear: #e07a5f;
+      --safe-top: env(safe-area-inset-top, 0px);
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      position: fixed;
+      inset: 0;
+      background: var(--forest-dark);
+      color: var(--ink);
+      font-family: "Fredoka", "Nunito", ui-rounded, system-ui, sans-serif;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+      touch-action: none;
+      overscroll-behavior: none;
+    }
+
+    .screen {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .screen.hidden { display: none; }
+
+    /* —— Draw screen —— */
+    #screen-draw {
+      background:
+        radial-gradient(ellipse at 50% 0%, #3a5a40 0%, transparent 55%),
+        linear-gradient(180deg, #2a4332 0%, #1c2f22 100%);
+      padding-top: var(--safe-top);
+      padding-bottom: var(--safe-bottom);
+    }
+
+    .draw-header {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      height: 52px;
+      flex-shrink: 0;
+      color: #f6eedc;
+      text-shadow: 0 2px 0 rgba(0,0,0,.25);
+    }
+
+    .draw-header h1 {
+      font-size: 22px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+
+    .draw-header .star { font-size: 22px; }
+
+    .palette {
+      display: grid;
+      grid-template-columns: repeat(5, 42px);
+      justify-content: center;
+      align-items: center;
+      gap: 8px 12px;
+      padding: 2px 16px 10px;
+      flex-shrink: 0;
+    }
+
+    .swatch {
+      width: 42px;
+      height: 42px;
+      border-radius: 50%;
+      border: 3px solid rgba(255,255,255,.35);
+      box-shadow: 0 3px 0 rgba(0,0,0,.25), inset 0 2px 2px rgba(255,255,255,.25);
+      flex-shrink: 0;
+      cursor: pointer;
+      padding: 0;
+      background: #333;
+      transition: transform .12s ease;
+    }
+    .swatch.selected {
+      transform: scale(1.18);
+      border-color: #fff;
+      box-shadow: 0 0 0 3px rgba(255,255,255,.2), 0 3px 0 rgba(0,0,0,.25);
+    }
+    .swatch.light { border-color: rgba(0,0,0,.2); }
+    .swatch.light.selected { border-color: #fff; }
+
+    .canvas-wrap {
+      flex: 1;
+      min-height: 0;
+      margin: 0 12px;
+      position: relative;
+      background: var(--paper);
+      border-radius: 24px;
+      box-shadow:
+        0 0 0 3px var(--paper-edge),
+        0 10px 24px rgba(0,0,0,.35),
+        inset 0 0 0 1px rgba(255,255,255,.6);
+      overflow: hidden;
+    }
+
+    #draw-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      touch-action: none;
+      cursor: crosshair;
+    }
+
+    .toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 16px 14px;
+      flex-shrink: 0;
+    }
+
+    .tool-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .tool-btn {
+      width: 56px;
+      height: 56px;
+      border-radius: 18px;
+      border: none;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 1px;
+      font-family: inherit;
+      font-weight: 600;
+      color: var(--ink);
+      box-shadow: 0 4px 0 rgba(0,0,0,.25);
+      transition: transform .08s ease;
+      padding: 0;
+    }
+    .tool-btn:active { transform: translateY(3px); box-shadow: 0 1px 0 rgba(0,0,0,.25); }
+    .tool-btn .icon { font-size: 22px; line-height: 1; }
+    .tool-btn .label { font-size: 10px; letter-spacing: 0.02em; }
+
+    .brush-btn { background: #efe4cb; }
+    .brush-btn.selected {
+      background: #fff8ea;
+      box-shadow: 0 4px 0 rgba(0,0,0,.25), 0 0 0 3px #f0b14a;
+    }
+    .brush-dot {
+      display: block;
+      background: #3a2a1c;
+      border-radius: 50%;
+    }
+    .brush-dot.sm { width: 10px; height: 10px; }
+    .brush-dot.lg { width: 20px; height: 20px; }
+
+    #btn-undo { background: var(--undo); }
+    #btn-clear { background: var(--clear); color: #3a1810; }
+
+    #btn-play {
+      position: relative;
+      width: 84px;
+      height: 84px;
+      border-radius: 50%;
+      border: none;
+      background: var(--play);
+      color: var(--play-ink);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      box-shadow:
+        0 6px 0 #2e7a3c,
+        0 10px 20px rgba(0,0,0,.3);
+      font-family: inherit;
+      font-weight: 700;
+      padding: 0 0 2px 4px;
+    }
+    #btn-play::after {
+      content: "";
+      position: absolute;
+      inset: -3px;
+      border-radius: 50%;
+      box-shadow: 0 0 0 0 rgba(92, 191, 106, 0.55);
+      animation: playring 1.8s ease-out infinite;
+      pointer-events: none;
+    }
+    #btn-play .play-arrow { font-size: 36px; line-height: 1; }
+    #btn-play .label { font-size: 13px; padding-right: 4px; }
+    #btn-play:active {
+      transform: translateY(4px);
+      box-shadow: 0 2px 0 #2e7a3c, 0 4px 10px rgba(0,0,0,.3);
+    }
+    #btn-play:active::after { animation: none; }
+
+    @keyframes playring {
+      0% { box-shadow: 0 0 0 0 rgba(92, 191, 106, 0.55); }
+      70% { box-shadow: 0 0 0 14px rgba(92, 191, 106, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(92, 191, 106, 0); }
+    }
+
+    /* —— Walk screen —— */
+    #screen-walk { background: #7da8c4; }
+    #walk-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      touch-action: none;
+    }
+
+    #btn-back {
+      position: absolute;
+      top: calc(var(--safe-top) + 12px);
+      left: 12px;
+      width: 64px;
+      height: 64px;
+      border-radius: 20px;
+      border: none;
+      background: rgba(246, 238, 220, 0.92);
+      color: var(--ink);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 1px;
+      font-family: inherit;
+      font-weight: 600;
+      box-shadow: 0 4px 0 rgba(0,0,0,.2), 0 6px 16px rgba(0,0,0,.25);
+      z-index: 2;
+      padding: 0;
+    }
+    #btn-back .icon { font-size: 24px; line-height: 1; }
+    #btn-back .label { font-size: 11px; }
+    #btn-back:active { transform: translateY(3px); box-shadow: 0 1px 0 rgba(0,0,0,.2); }
+
+    .rotate-hint {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 20;
+      background: #1c2f22;
+      color: #f6eedc;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      gap: 12px;
+      text-align: center;
+      padding: 24px;
+      font-size: 22px;
+    }
+    .rotate-hint .big { font-size: 56px; }
+    @media (orientation: landscape) and (max-height: 500px) {
+      .rotate-hint { display: flex; }
+    }
+  </style>
+</head>
+<body>
+  <div id="screen-draw" class="screen">
+    <header class="draw-header">
+      <span class="star" aria-hidden="true">🎨</span>
+      <h1>Tegn helten din</h1>
+    </header>
+    <div class="palette" id="palette" role="listbox" aria-label="Farger"></div>
+    <div class="canvas-wrap" id="canvas-wrap">
+      <canvas id="draw-canvas"></canvas>
+    </div>
+    <div class="toolbar">
+      <div class="tool-group">
+        <button type="button" class="tool-btn brush-btn" id="btn-brush-sm" data-brush="sm" aria-label="Tynn pensel">
+          <span class="brush-dot sm"></span>
+        </button>
+        <button type="button" class="tool-btn brush-btn selected" id="btn-brush-lg" data-brush="lg" aria-label="Tykk pensel">
+          <span class="brush-dot lg"></span>
+        </button>
+        <button type="button" class="tool-btn" id="btn-undo" aria-label="Angre">
+          <span class="icon">↶</span>
+          <span class="label">Angre</span>
+        </button>
+        <button type="button" class="tool-btn" id="btn-clear" aria-label="Visk ut alt">
+          <span class="icon">✕</span>
+          <span class="label">Visk</span>
+        </button>
+      </div>
+      <button type="button" id="btn-play" aria-label="Gå">
+        <span class="play-arrow">▶</span>
+        <span class="label">Gå!</span>
+      </button>
+    </div>
+  </div>
+
+  <div id="screen-walk" class="screen hidden">
+    <canvas id="walk-canvas"></canvas>
+    <button type="button" id="btn-back" aria-label="Tegn på nytt">
+      <span class="icon">✏️</span>
+      <span class="label">Tegn</span>
+    </button>
+  </div>
+
+  <div class="rotate-hint" id="rotate-hint">
+    <div class="big">📱</div>
+    <div>Snu telefonen</div>
+  </div>
+
+  <script>
+  (function () {
+    "use strict";
+
+    /* ============================================================
+       Barnetegnespill prototype
+       Draw on a jointed template → walk in a Romsdalen-inspired world.
+       Later hooks: drawn physics props (Trine-style), feelings.
+       ============================================================ */
+
+    const COLORS = [
+      { hex: "#2b2118", light: false },
+      { hex: "#f5f0e6", light: true },
+      { hex: "#e23d28", light: false },
+      { hex: "#f4a12c", light: false },
+      { hex: "#f2d14b", light: false },
+      { hex: "#4fae4a", light: false },
+      { hex: "#2f7fd1", light: false },
+      { hex: "#8e58c8", light: false },
+      { hex: "#f48fb1", light: false },
+      { hex: "#8b5a2b", light: false }
+    ];
+
+    const BRUSH = { sm: 9, lg: 20 };
+
+    const TEMPLATE = { w: 400, h: 540 };
+
+    // Root of the figure (between the hips) in template space.
+    const HIP = { x: 200, y: 300 };
+
+    /**
+     * Body parts. Coordinates are in template space.
+     * pivot is local to the part box (the bone joint).
+     * shape: "ellipse" | "roundrect"
+     */
+    const PARTS = [
+      {
+        id: "head",
+        shape: "ellipse",
+        x: 140, y: 22, w: 120, h: 116,
+        pivot: { x: 60, y: 108 },
+        radius: 58
+      },
+      {
+        id: "torso",
+        shape: "roundrect",
+        x: 142, y: 130, w: 116, h: 170,
+        pivot: { x: 58, y: 170 },
+        radius: 36
+      },
+      {
+        id: "armL",
+        shape: "roundrect",
+        x: 78, y: 138, w: 62, h: 168,
+        pivot: { x: 31, y: 16 },
+        radius: 28
+      },
+      {
+        id: "armR",
+        shape: "roundrect",
+        x: 260, y: 138, w: 62, h: 168,
+        pivot: { x: 31, y: 16 },
+        radius: 28
+      },
+      {
+        id: "legL",
+        shape: "roundrect",
+        x: 142, y: 300, w: 56, h: 188,
+        pivot: { x: 28, y: 14 },
+        radius: 26
+      },
+      {
+        id: "legR",
+        shape: "roundrect",
+        x: 202, y: 300, w: 56, h: 188,
+        pivot: { x: 28, y: 14 },
+        radius: 26
+      }
+    ];
+
+    const PART_BY_ID = Object.fromEntries(PARTS.map((p) => [p.id, p]));
+
+    const FOOT_OFFSET = (function () {
+      const leg = PART_BY_ID.legL;
+      return (leg.y + leg.h) - HIP.y;
+    })();
+
+    /* ----------------------------- state ----------------------------- */
+
+    const state = {
+      color: COLORS[0].hex,
+      brush: "lg",
+      strokes: [],          // { id, partId, color, width, points:[{x,y}] } in part-local space
+      nextStrokeId: 1,
+      current: null,        // in-progress stroke
+      textures: {},         // partId -> HTMLCanvasElement
+      screen: "draw",
+      worldX: 0,
+      walkTime: 0,
+      walkRaf: 0,
+      lastTs: 0
+    };
+
+    /* ----------------------------- helpers ----------------------------- */
+
+    function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+    function mulberry32(seed) {
+      let a = seed >>> 0;
+      return function () {
+        a |= 0; a = (a + 0x6D2B79F5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    function roundRectPath(ctx, x, y, w, h, r) {
+      const rr = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + rr, y);
+      ctx.arcTo(x + w, y, x + w, y + h, rr);
+      ctx.arcTo(x + w, y + h, x, y + h, rr);
+      ctx.arcTo(x, y + h, x, y, rr);
+      ctx.arcTo(x, y, x + w, y, rr);
+      ctx.closePath();
+    }
+
+    function partPath(ctx, part, ox, oy) {
+      const x = ox, y = oy, w = part.w, h = part.h;
+      if (part.shape === "ellipse") {
+        ctx.beginPath();
+        ctx.ellipse(x + w / 2, y + h / 2, w / 2 - 1, h / 2 - 1, 0, 0, Math.PI * 2);
+      } else {
+        roundRectPath(ctx, x + 1, y + 1, w - 2, h - 2, part.radius);
+      }
+    }
+
+    function hitPart(tx, ty) {
+      // Topmost first: head, arms, legs, torso last so limbs win at overlaps.
+      const order = ["head", "armL", "armR", "legL", "legR", "torso"];
+      for (const id of order) {
+        const p = PART_BY_ID[id];
+        if (pointInPart(p, tx, ty)) return p;
+      }
+      // Forgiving: nearest part within 22 template px.
+      let best = null, bestD = 22;
+      for (const p of PARTS) {
+        const cx = clamp(tx, p.x, p.x + p.w);
+        const cy = clamp(ty, p.y, p.y + p.h);
+        const d = Math.hypot(tx - cx, ty - cy);
+        if (d < bestD) { bestD = d; best = p; }
+      }
+      return best;
+    }
+
+    function pointInPart(p, tx, ty) {
+      const lx = tx - p.x, ly = ty - p.y;
+      if (p.shape === "ellipse") {
+        const cx = p.w / 2, cy = p.h / 2;
+        const rx = p.w / 2, ry = p.h / 2;
+        const dx = (lx - cx) / rx, dy = (ly - cy) / ry;
+        return dx * dx + dy * dy <= 1;
+      }
+      const r = Math.min(p.radius, p.w / 2, p.h / 2);
+      if (lx < 0 || ly < 0 || lx > p.w || ly > p.h) return false;
+      const cx = clamp(lx, r, p.w - r);
+      const cy = clamp(ly, r, p.h - r);
+      if (lx >= r && lx <= p.w - r) return true;
+      if (ly >= r && ly <= p.h - r) return true;
+      return Math.hypot(lx - cx, ly - cy) <= r;
+    }
+
+    function strokesFor(partId) {
+      const list = state.strokes.filter((s) => s.partId === partId);
+      if (state.current && state.current.partId === partId) list.push(state.current);
+      return list;
+    }
+
+    function hasStrokes(partId) {
+      return strokesFor(partId).some((s) => s.points.length > 0);
+    }
+
+    /* ----------------------------- default stick figure ----------------------------- */
+
+    function drawDefaultPart(ctx, part, w, h) {
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.lineWidth = Math.max(3, w * 0.04);
+
+      if (part.id === "head") {
+        ctx.fillStyle = "#efc89a";
+        ctx.strokeStyle = "#6a4530";
+        ctx.beginPath();
+        ctx.ellipse(w / 2, h / 2 + 2, w * 0.38, h * 0.38, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        // eyes
+        ctx.fillStyle = "#3a2a1c";
+        ctx.beginPath();
+        ctx.arc(w / 2 - 14, h / 2 - 2, 5, 0, Math.PI * 2);
+        ctx.arc(w / 2 + 14, h / 2 - 2, 5, 0, Math.PI * 2);
+        ctx.fill();
+        // smile
+        ctx.strokeStyle = "#3a2a1c";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(w / 2, h / 2 + 8, 16, 0.12 * Math.PI, 0.88 * Math.PI);
+        ctx.stroke();
+      } else if (part.id === "torso") {
+        ctx.fillStyle = "#d06c3e";
+        ctx.strokeStyle = "#7a3a22";
+        roundRectPath(ctx, w * 0.08, h * 0.04, w * 0.84, h * 0.9, w * 0.28);
+        ctx.fill();
+        ctx.stroke();
+      } else if (part.id === "armL" || part.id === "armR") {
+        ctx.fillStyle = "#efc89a";
+        ctx.strokeStyle = "#6a4530";
+        roundRectPath(ctx, w * 0.18, h * 0.06, w * 0.64, h * 0.88, w * 0.32);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = "#3d5a8a";
+        ctx.strokeStyle = "#243556";
+        roundRectPath(ctx, w * 0.16, h * 0.04, w * 0.68, h * 0.9, w * 0.34);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    /* ----------------------------- stroke drawing ----------------------------- */
+
+    function paintStroke(ctx, stroke) {
+      const pts = stroke.points;
+      if (!pts.length) return;
+      ctx.strokeStyle = stroke.color;
+      ctx.fillStyle = stroke.color;
+      ctx.lineWidth = stroke.width;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      if (pts.length === 1) {
+        ctx.beginPath();
+        ctx.arc(pts[0].x, pts[0].y, stroke.width / 2, 0, Math.PI * 2);
+        ctx.fill();
+        return;
+      }
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      if (pts.length === 2) {
+        ctx.lineTo(pts[1].x, pts[1].y);
+      } else {
+        for (let i = 1; i < pts.length - 1; i++) {
+          const mx = (pts[i].x + pts[i + 1].x) / 2;
+          const my = (pts[i].y + pts[i + 1].y) / 2;
+          ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+        }
+        const last = pts[pts.length - 1];
+        ctx.lineTo(last.x, last.y);
+      }
+      ctx.stroke();
+    }
+
+    /* ----------------------------- part textures ----------------------------- */
+
+    const TEX_SCALE = 2;
+
+    function bakePart(part) {
+      const w = Math.round(part.w * TEX_SCALE);
+      const h = Math.round(part.h * TEX_SCALE);
+      let c = state.textures[part.id];
+      if (!c) {
+        c = document.createElement("canvas");
+        state.textures[part.id] = c;
+      }
+      if (c.width !== w || c.height !== h) {
+        c.width = w;
+        c.height = h;
+      }
+      const ctx = c.getContext("2d");
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      ctx.scale(TEX_SCALE, TEX_SCALE);
+
+      ctx.save();
+      partPath(ctx, part, 0, 0);
+      ctx.clip();
+
+      if (!hasStrokes(part.id)) {
+        drawDefaultPart(ctx, part, part.w, part.h);
+      } else {
+        for (const s of strokesFor(part.id)) paintStroke(ctx, s);
+      }
+      ctx.restore();
+      return c;
+    }
+
+    function bakeAll() {
+      for (const p of PARTS) bakePart(p);
+    }
+
+    /* ----------------------------- draw screen ----------------------------- */
+
+    const drawCanvas = document.getElementById("draw-canvas");
+    const drawWrap = document.getElementById("canvas-wrap");
+    const drawCtx = drawCanvas.getContext("2d");
+
+    let drawLayout = { scale: 1, ox: 0, oy: 0, dpr: 1 };
+
+    function layoutDraw() {
+      const rect = drawWrap.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      drawCanvas.width = Math.max(1, Math.round(rect.width * dpr));
+      drawCanvas.height = Math.max(1, Math.round(rect.height * dpr));
+      const pad = 12;
+      const sx = (rect.width - pad * 2) / TEMPLATE.w;
+      const sy = (rect.height - pad * 2) / TEMPLATE.h;
+      const scale = Math.min(sx, sy);
+      const ox = (rect.width - TEMPLATE.w * scale) / 2;
+      const oy = (rect.height - TEMPLATE.h * scale) / 2;
+      drawLayout = { scale, ox, oy, dpr, cssW: rect.width, cssH: rect.height };
+      renderDraw();
+    }
+
+    function eventToTemplate(e) {
+      const rect = drawCanvas.getBoundingClientRect();
+      const cssX = e.clientX - rect.left;
+      const cssY = e.clientY - rect.top;
+      return {
+        x: (cssX - drawLayout.ox) / drawLayout.scale,
+        y: (cssY - drawLayout.oy) / drawLayout.scale
+      };
+    }
+
+    function renderDraw() {
+      const { scale, ox, oy, dpr, cssW, cssH } = drawLayout;
+      const ctx = drawCtx;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cssW, cssH);
+
+      // Paper grain
+      ctx.fillStyle = "#f6eedc";
+      ctx.fillRect(0, 0, cssW, cssH);
+      ctx.fillStyle = "rgba(180, 150, 100, 0.04)";
+      for (let i = 0; i < 40; i++) {
+        ctx.fillRect((i * 47) % cssW, (i * 89) % cssH, 30, 18);
+      }
+
+      ctx.save();
+      ctx.translate(ox, oy);
+      ctx.scale(scale, scale);
+
+      // Connecting bones (faint skeleton)
+      ctx.strokeStyle = "rgba(90, 70, 50, 0.28)";
+      ctx.lineWidth = 7;
+      ctx.lineCap = "round";
+      const neck = { x: HIP.x, y: PART_BY_ID.head.y + PART_BY_ID.head.pivot.y };
+      const lSh = { x: PART_BY_ID.armL.x + PART_BY_ID.armL.pivot.x, y: PART_BY_ID.armL.y + PART_BY_ID.armL.pivot.y };
+      const rSh = { x: PART_BY_ID.armR.x + PART_BY_ID.armR.pivot.x, y: PART_BY_ID.armR.y + PART_BY_ID.armR.pivot.y };
+      const lHip = { x: PART_BY_ID.legL.x + PART_BY_ID.legL.pivot.x, y: PART_BY_ID.legL.y + PART_BY_ID.legL.pivot.y };
+      const rHip = { x: PART_BY_ID.legR.x + PART_BY_ID.legR.pivot.x, y: PART_BY_ID.legR.y + PART_BY_ID.legR.pivot.y };
+      ctx.beginPath();
+      ctx.moveTo(lSh.x, lSh.y);
+      ctx.lineTo(rSh.x, rSh.y);
+      ctx.moveTo(HIP.x, lSh.y);
+      ctx.lineTo(HIP.x, HIP.y);
+      ctx.moveTo(lHip.x, lHip.y);
+      ctx.lineTo(rHip.x, rHip.y);
+      ctx.stroke();
+
+      // Joint dots
+      ctx.fillStyle = "rgba(90, 70, 50, 0.35)";
+      for (const j of [neck, lSh, rSh, lHip, rHip, { x: HIP.x, y: lSh.y }]) {
+        ctx.beginPath();
+        ctx.arc(j.x, j.y, 6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      const activeId = state.current ? state.current.partId : null;
+
+      for (const p of PARTS) {
+        ctx.save();
+        partPath(ctx, p, p.x, p.y);
+        ctx.fillStyle = activeId === p.id
+          ? "rgba(255, 250, 230, 0.92)"
+          : "rgba(255, 255, 255, 0.55)";
+        ctx.fill();
+        ctx.strokeStyle = activeId === p.id
+          ? "rgba(80, 140, 90, 0.9)"
+          : "rgba(90, 70, 50, 0.28)";
+        ctx.lineWidth = activeId === p.id ? 3.5 : 2.2;
+        ctx.setLineDash(activeId === p.id ? [] : [8, 6]);
+        ctx.stroke();
+        ctx.restore();
+
+        // Faint default if empty, so the skeleton is readable
+        if (!hasStrokes(p.id) && activeId !== p.id) {
+          ctx.save();
+          ctx.translate(p.x, p.y);
+          ctx.globalAlpha = 0.28;
+          partPath(ctx, p, 0, 0);
+          ctx.clip();
+          drawDefaultPart(ctx, p, p.w, p.h);
+          ctx.restore();
+        }
+
+        // Strokes clipped to the field
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        partPath(ctx, p, 0, 0);
+        ctx.clip();
+        for (const s of strokesFor(p.id)) paintStroke(ctx, s);
+        ctx.restore();
+      }
+
+      ctx.restore();
+    }
+
+    /* ----------------------------- pointer drawing ----------------------------- */
+
+    function onPointerDown(e) {
+      if (state.screen !== "draw") return;
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      e.preventDefault();
+      drawCanvas.setPointerCapture(e.pointerId);
+      const t = eventToTemplate(e);
+      const part = hitPart(t.x, t.y);
+      if (!part) return;
+      state.current = {
+        id: state.nextStrokeId++,
+        partId: part.id,
+        color: state.color,
+        width: BRUSH[state.brush],
+        points: [{ x: t.x - part.x, y: t.y - part.y }]
+      };
+      renderDraw();
+    }
+
+    function onPointerMove(e) {
+      if (!state.current) return;
+      e.preventDefault();
+      const t = eventToTemplate(e);
+      const part = PART_BY_ID[state.current.partId];
+      const pt = { x: t.x - part.x, y: t.y - part.y };
+      const last = state.current.points[state.current.points.length - 1];
+      if (Math.hypot(pt.x - last.x, pt.y - last.y) < 0.8) return;
+      state.current.points.push(pt);
+      renderDraw();
+    }
+
+    function onPointerUp(e) {
+      if (!state.current) return;
+      e.preventDefault();
+      if (state.current.points.length > 0) {
+        state.strokes.push(state.current);
+      }
+      state.current = null;
+      renderDraw();
+    }
+
+    drawCanvas.addEventListener("pointerdown", onPointerDown);
+    drawCanvas.addEventListener("pointermove", onPointerMove);
+    drawCanvas.addEventListener("pointerup", onPointerUp);
+    drawCanvas.addEventListener("pointercancel", onPointerUp);
+
+    /* ----------------------------- palette / tools ----------------------------- */
+
+    const paletteEl = document.getElementById("palette");
+    COLORS.forEach((c, i) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "swatch" + (c.light ? " light" : "") + (i === 0 ? " selected" : "");
+      b.style.background = c.hex;
+      b.setAttribute("aria-label", "Farge " + c.hex);
+      b.addEventListener("click", () => {
+        state.color = c.hex;
+        paletteEl.querySelectorAll(".swatch").forEach((el) => el.classList.remove("selected"));
+        b.classList.add("selected");
+      });
+      paletteEl.appendChild(b);
+    });
+
+    function setBrush(size) {
+      state.brush = size;
+      document.getElementById("btn-brush-sm").classList.toggle("selected", size === "sm");
+      document.getElementById("btn-brush-lg").classList.toggle("selected", size === "lg");
+    }
+    document.getElementById("btn-brush-sm").addEventListener("click", () => setBrush("sm"));
+    document.getElementById("btn-brush-lg").addEventListener("click", () => setBrush("lg"));
+
+    document.getElementById("btn-undo").addEventListener("click", () => {
+      if (state.current) { state.current = null; }
+      else { state.strokes.pop(); }
+      renderDraw();
+    });
+
+    document.getElementById("btn-clear").addEventListener("click", () => {
+      state.current = null;
+      state.strokes = [];
+      renderDraw();
+    });
+
+    document.getElementById("btn-play").addEventListener("click", startWalk);
+    document.getElementById("btn-back").addEventListener("click", stopWalk);
+
+    /* ----------------------------- walk screen ----------------------------- */
+
+    const walkCanvas = document.getElementById("walk-canvas");
+    const walkCtx = walkCanvas.getContext("2d");
+    let walkLayout = { w: 390, h: 844, dpr: 1 };
+
+    function layoutWalk() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      walkCanvas.width = Math.max(1, Math.round(w * dpr));
+      walkCanvas.height = Math.max(1, Math.round(h * dpr));
+      walkLayout = { w, h, dpr };
+    }
+
+    const WALK_SPEED = 92;          // px / second
+    const STRIDE = 86;              // px per half-cycle
+    const FIG_SCALE = 0.46;         // template units → screen px
+
+    function groundY() {
+      return walkLayout.h * 0.76;
+    }
+
+    /* ---- Romsdalen-inspired world ---- */
+
+    function drawSky(ctx, w, h) {
+      const g = ctx.createLinearGradient(0, 0, 0, h * 0.78);
+      g.addColorStop(0, "#9ec5de");
+      g.addColorStop(0.45, "#c5dce8");
+      g.addColorStop(0.75, "#f0ddb8");
+      g.addColorStop(1, "#f3e4c4");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+
+      // Soft sun
+      const sx = w * 0.82, sy = h * 0.16, sr = Math.min(w, h) * 0.09;
+      const sun = ctx.createRadialGradient(sx, sy, 0, sx, sy, sr * 2.2);
+      sun.addColorStop(0, "rgba(255, 236, 170, 0.95)");
+      sun.addColorStop(0.4, "rgba(255, 220, 130, 0.55)");
+      sun.addColorStop(1, "rgba(255, 210, 120, 0)");
+      ctx.fillStyle = sun;
+      ctx.fillRect(sx - sr * 2.2, sy - sr * 2.2, sr * 4.4, sr * 4.4);
+    }
+
+    function drawCloud(ctx, x, y, s) {
+      ctx.fillStyle = "rgba(255,255,255,0.72)";
+      ctx.beginPath();
+      ctx.arc(x, y, 16 * s, 0, Math.PI * 2);
+      ctx.arc(x + 20 * s, y - 8 * s, 22 * s, 0, Math.PI * 2);
+      ctx.arc(x + 42 * s, y, 16 * s, 0, Math.PI * 2);
+      ctx.arc(x + 22 * s, y + 6 * s, 14 * s, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function mountainLayer(ctx, camX, parallax, period, baseY, peaks, fill, ridge) {
+      const w = walkLayout.w;
+      const start = Math.floor((camX * parallax - 80) / period) - 1;
+      const end = Math.ceil((camX * parallax + w + 80) / period) + 1;
+      for (let i = start; i <= end; i++) {
+        const ox = i * period - camX * parallax;
+        ctx.beginPath();
+        ctx.moveTo(ox - 4, walkLayout.h);
+        ctx.lineTo(ox - 4, baseY);
+        for (const p of peaks) {
+          ctx.lineTo(ox + p[0] * period, baseY - p[1]);
+        }
+        ctx.lineTo(ox + period + 4, baseY);
+        ctx.lineTo(ox + period + 4, walkLayout.h);
+        ctx.closePath();
+        ctx.fillStyle = fill;
+        ctx.fill();
+        if (ridge) {
+          ctx.strokeStyle = ridge;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(ox, baseY);
+          for (const p of peaks) ctx.lineTo(ox + p[0] * period, baseY - p[1]);
+          ctx.lineTo(ox + period, baseY);
+          ctx.stroke();
+        }
+      }
+    }
+
+    function drawPine(ctx, x, ground, h) {
+      const trunkW = Math.max(4, h * 0.08);
+      ctx.fillStyle = "#5a3d28";
+      ctx.fillRect(x - trunkW / 2, ground - h * 0.18, trunkW, h * 0.2);
+      const greens = ["#1e3d28", "#2a5334", "#376b40"];
+      const layers = 3;
+      for (let i = 0; i < layers; i++) {
+        const ly = ground - h * 0.14 - (h * 0.28) * i;
+        const hw = h * (0.38 - i * 0.08);
+        const hh = h * 0.38;
+        ctx.fillStyle = greens[i];
+        ctx.beginPath();
+        ctx.moveTo(x, ly - hh);
+        ctx.lineTo(x + hw, ly);
+        ctx.lineTo(x - hw, ly);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    function drawCave(ctx, x, ground) {
+      const w = 150, h = 110;
+      // Hill
+      ctx.fillStyle = "#5b6a4a";
+      ctx.beginPath();
+      ctx.moveTo(x - 90, ground);
+      ctx.quadraticCurveTo(x - 20, ground - 130, x + 40, ground - 80);
+      ctx.quadraticCurveTo(x + 100, ground - 40, x + 130, ground);
+      ctx.closePath();
+      ctx.fill();
+      // Rock lip
+      ctx.fillStyle = "#6b6258";
+      ctx.beginPath();
+      ctx.ellipse(x + 10, ground - 8, 48, 62, 0, Math.PI, 0);
+      ctx.fill();
+      // Opening
+      ctx.fillStyle = "#1a1612";
+      ctx.beginPath();
+      ctx.ellipse(x + 10, ground - 4, 32, 50, 0, Math.PI, 0);
+      ctx.fill();
+      // Warm glow inside
+      const glow = ctx.createRadialGradient(x + 10, ground - 10, 2, x + 10, ground - 10, 28);
+      glow.addColorStop(0, "rgba(255, 180, 80, 0.35)");
+      glow.addColorStop(1, "rgba(255, 180, 80, 0)");
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.ellipse(x + 10, ground - 4, 32, 50, 0, Math.PI, 0);
+      ctx.fill();
+    }
+
+    function drawFlower(ctx, x, y, color) {
+      ctx.fillStyle = color;
+      for (let i = 0; i < 4; i++) {
+        const a = (i / 4) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.ellipse(x + Math.cos(a) * 4, y + Math.sin(a) * 4, 3.2, 2.4, a, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = "#f2d14b";
+      ctx.beginPath();
+      ctx.arc(x, y, 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function drawWorld(ctx, camX) {
+      const w = walkLayout.w, h = walkLayout.h;
+      const gy = groundY();
+
+      drawSky(ctx, w, h);
+
+      // Clouds
+      const cloudPeriod = 900;
+      const cStart = Math.floor((camX * 0.08 - 100) / cloudPeriod) - 1;
+      const cEnd = Math.ceil((camX * 0.08 + w + 100) / cloudPeriod) + 1;
+      for (let i = cStart; i <= cEnd; i++) {
+        const rng = mulberry32(2000 + i * 17);
+        const ox = i * cloudPeriod - camX * 0.08;
+        drawCloud(ctx, ox + rng() * 400, h * (0.08 + rng() * 0.12), 0.9 + rng() * 0.6);
+        drawCloud(ctx, ox + 420 + rng() * 200, h * (0.12 + rng() * 0.1), 0.7 + rng() * 0.4);
+      }
+
+      // Far mountains — misty blue, Romsdalsalpene silhouettes
+      mountainLayer(ctx, camX, 0.12, 1200, gy - 200, [
+        [0.00, 40], [0.08, 130], [0.14, 220], [0.18, 200],
+        [0.28, 300], [0.34, 250], [0.42, 180], [0.52, 260],
+        [0.60, 140], [0.72, 240], [0.80, 90], [0.90, 170], [1.00, 40]
+      ], "#8aa0b8", "rgba(255,255,255,0.2)");
+
+      // Mid peaks — a steep Trollveggen-like wall
+      mountainLayer(ctx, camX, 0.28, 1400, gy - 70, [
+        [0.00, 20], [0.10, 90], [0.18, 50], [0.26, 180],
+        [0.32, 320], [0.36, 300], [0.42, 160], [0.52, 110],
+        [0.62, 230], [0.70, 140], [0.80, 70], [0.90, 150], [1.00, 20]
+      ], "#6d7f6a", "rgba(40,50,40,0.2)");
+
+      // Foothills
+      mountainLayer(ctx, camX, 0.45, 1100, gy - 4, [
+        [0.00, 8], [0.15, 70], [0.3, 40], [0.48, 95],
+        [0.62, 50], [0.78, 80], [0.9, 30], [1.00, 8]
+      ], "#4f6b45", null);
+
+      // Mid pines + cave
+      const midPeriod = 900;
+      const mStart = Math.floor((camX * 0.62 - 120) / midPeriod) - 1;
+      const mEnd = Math.ceil((camX * 0.62 + w + 120) / midPeriod) + 1;
+      for (let i = mStart; i <= mEnd; i++) {
+        const rng = mulberry32(4000 + i * 31);
+        const ox = i * midPeriod - camX * 0.62;
+        if ((i % 2 + 2) % 2 === 0) {
+          drawCave(ctx, ox + 520, gy + 6);
+        }
+        const n = 8 + Math.floor(rng() * 5);
+        for (let t = 0; t < n; t++) {
+          const tx = ox + 30 + rng() * (midPeriod - 60);
+          const th = 70 + rng() * 90;
+          drawPine(ctx, tx, gy + 8, th);
+        }
+      }
+
+      // Ground
+      ctx.fillStyle = "#4a8a3a";
+      ctx.fillRect(0, gy, w, h - gy + 2);
+      const dirt = ctx.createLinearGradient(0, gy, 0, h);
+      dirt.addColorStop(0, "#5a9a42");
+      dirt.addColorStop(0.12, "#4a7a36");
+      dirt.addColorStop(1, "#2d4a28");
+      ctx.fillStyle = dirt;
+      ctx.fillRect(0, gy, w, h - gy + 2);
+
+      // Grass edge
+      ctx.fillStyle = "#6bb04a";
+      ctx.beginPath();
+      ctx.moveTo(0, gy + 2);
+      const grassPeriod = 40;
+      const gOff = -((camX % grassPeriod) + grassPeriod) % grassPeriod;
+      for (let x = gOff; x <= w + 20; x += grassPeriod) {
+        ctx.quadraticCurveTo(x + 10, gy - 7, x + 20, gy + 2);
+        ctx.quadraticCurveTo(x + 30, gy - 5, x + 40, gy + 2);
+      }
+      ctx.lineTo(w, gy + 18);
+      ctx.lineTo(0, gy + 18);
+      ctx.closePath();
+      ctx.fill();
+
+      // Flowers, rocks, tufts in the near ground (scroll 1:1)
+      const fgPeriod = 800;
+      const fStart = Math.floor((camX - 80) / fgPeriod) - 1;
+      const fEnd = Math.ceil((camX + w + 80) / fgPeriod) + 1;
+      for (let i = fStart; i <= fEnd; i++) {
+        const rng = mulberry32(8000 + i * 53);
+        const ox = i * fgPeriod - camX;
+        for (let k = 0; k < 7; k++) {
+          const fx = ox + rng() * fgPeriod;
+          const fy = gy + 10 + rng() * 36;
+          const cols = ["#f48fb1", "#f2d14b", "#f5f0e6", "#e23d28"];
+          drawFlower(ctx, fx, fy, cols[Math.floor(rng() * cols.length)]);
+        }
+        for (let k = 0; k < 2; k++) {
+          const rx = ox + rng() * fgPeriod;
+          ctx.fillStyle = "#7a7568";
+          ctx.beginPath();
+          ctx.ellipse(rx, gy + 6, 14 + rng() * 10, 8, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Near grass tufts (slightly faster parallax for depth)
+      const nearPeriod = 600;
+      const nStart = Math.floor((camX * 1.15 - 40) / nearPeriod) - 1;
+      const nEnd = Math.ceil((camX * 1.15 + w + 40) / nearPeriod) + 1;
+      for (let i = nStart; i <= nEnd; i++) {
+        const rng = mulberry32(9100 + i * 11);
+        const ox = i * nearPeriod - camX * 1.15;
+        for (let k = 0; k < 6; k++) {
+          const tx = ox + rng() * nearPeriod;
+          const ty = h * 0.88 + rng() * h * 0.1;
+          ctx.strokeStyle = rng() > 0.5 ? "#3d6e2c" : "#2f5a22";
+          ctx.lineWidth = 2;
+          ctx.lineCap = "round";
+          ctx.beginPath();
+          ctx.moveTo(tx, ty);
+          ctx.quadraticCurveTo(tx - 3, ty - 10, tx - 5, ty - 18);
+          ctx.moveTo(tx, ty);
+          ctx.quadraticCurveTo(tx + 4, ty - 11, tx + 6, ty - 16);
+          ctx.moveTo(tx, ty);
+          ctx.lineTo(tx + 1, ty - 14);
+          ctx.stroke();
+        }
+      }
+    }
+
+    /* ---- figure on the walk screen ---- */
+
+    function drawFigure(ctx, screenX, time) {
+      const gy = groundY();
+      const scale = FIG_SCALE * Math.min(1.15, walkLayout.h / 700);
+      // Front-facing walk: modest in-plane swing + a lifted step so legs
+      // never cross through each other like a 2D profile walk would.
+      const cycle = (state.worldX / STRIDE) * Math.PI;
+      const swing = Math.sin(cycle);
+      const liftAmt = 24; // template units
+      const liftL = Math.max(0, swing) * liftAmt;
+      const liftR = Math.max(0, -swing) * liftAmt;
+      // Only swing the raised leg outward, so they never cross.
+      const legAmp = 0.20;
+      const armAmp = 0.36;
+      const angleL = -Math.max(0, swing) * legAmp;
+      const angleR =  Math.max(0, -swing) * legAmp;
+      const torsoSway = swing * 0.04;
+      const headTilt = swing * 0.07;
+      const headBob = Math.sin(cycle * 2 + 0.4) * 2.2;
+
+      const footDownL = FOOT_OFFSET * Math.cos(angleL) - liftL;
+      const footDownR = FOOT_OFFSET * Math.cos(angleR) - liftR;
+      const plant = Math.max(footDownL, footDownR);
+
+      const angles = {
+        torso: torsoSway,
+        head: headTilt,
+        armL: -swing * armAmp,
+        armR: swing * armAmp,
+        legL: angleL,
+        legR: angleR
+      };
+      const lifts = { legL: -liftL, legR: -liftR, head: headBob };
+
+      const hipScreen = {
+        x: screenX,
+        // +12 tucks the shoes into the grass lip
+        y: gy - plant * scale + 12
+      };
+
+      // Ground shadow
+      ctx.save();
+      ctx.fillStyle = "rgba(30, 40, 20, 0.28)";
+      ctx.beginPath();
+      ctx.ellipse(hipScreen.x, gy - 2, 34 * (scale / FIG_SCALE), 8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Lifted leg (and its opposite arm) draws in front.
+      const order = liftL >= liftR
+        ? ["armR", "legR", "torso", "legL", "armL", "head"]
+        : ["armL", "legL", "torso", "legR", "armR", "head"];
+
+      ctx.save();
+      ctx.translate(hipScreen.x, hipScreen.y);
+      ctx.scale(scale, scale);
+
+      for (const id of order) {
+        const part = PART_BY_ID[id];
+        const tex = state.textures[id];
+        if (!tex) continue;
+        const pivotX = part.x + part.pivot.x - HIP.x;
+        const pivotY = part.y + part.pivot.y - HIP.y;
+        const extraY = lifts[id] || 0;
+
+        ctx.save();
+        ctx.translate(pivotX, pivotY + extraY);
+        ctx.rotate(angles[id] || 0);
+        ctx.drawImage(
+          tex,
+          -part.pivot.x,
+          -part.pivot.y,
+          part.w,
+          part.h
+        );
+        ctx.restore();
+      }
+
+      ctx.restore();
+    }
+
+    function walkFrame(ts) {
+      if (state.screen !== "walk") return;
+      if (!state.lastTs) state.lastTs = ts;
+      const dt = Math.min(0.05, (ts - state.lastTs) / 1000);
+      state.lastTs = ts;
+      state.walkTime += dt;
+      state.worldX += WALK_SPEED * dt;
+
+      const { w, h, dpr } = walkLayout;
+      const ctx = walkCtx;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+
+      const camX = state.worldX - w * 0.36;
+      drawWorld(ctx, camX);
+      drawFigure(ctx, state.worldX - camX, state.walkTime);
+
+      state.walkRaf = requestAnimationFrame(walkFrame);
+    }
+
+    function startWalk() {
+      bakeAll();
+      state.screen = "walk";
+      state.worldX = 0;
+      state.walkTime = 0;
+      state.lastTs = 0;
+      document.getElementById("screen-draw").classList.add("hidden");
+      document.getElementById("screen-walk").classList.remove("hidden");
+      layoutWalk();
+      if (state.walkRaf) cancelAnimationFrame(state.walkRaf);
+      state.walkRaf = requestAnimationFrame(walkFrame);
+    }
+
+    function stopWalk() {
+      state.screen = "draw";
+      if (state.walkRaf) cancelAnimationFrame(state.walkRaf);
+      state.walkRaf = 0;
+      document.getElementById("screen-walk").classList.add("hidden");
+      document.getElementById("screen-draw").classList.remove("hidden");
+      layoutDraw();
+    }
+
+    /* ----------------------------- boot ----------------------------- */
+
+    function layout() {
+      if (state.screen === "draw") layoutDraw();
+      else layoutWalk();
+    }
+
+    window.addEventListener("resize", layout);
+    window.addEventListener("orientationchange", () => setTimeout(layout, 200));
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", layout);
+    }
+
+    // Prevent iOS rubber-band / pinch from leaving the app chrome
+    document.addEventListener("gesturestart", (e) => e.preventDefault());
+    document.addEventListener("touchmove", (e) => {
+      e.preventDefault();
+    }, { passive: false });
+
+    layoutDraw();
+  })();
+  </script>
+</body>
+</html>
