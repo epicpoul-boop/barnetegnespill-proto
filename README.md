@@ -1,6 +1,6 @@
 # Barnetegnespill — prototype
 
-Enkel nettprototype av et barnetegnespill for 3–6 år: tegn på et skjelett (som i Draw Something), og se figuren gå automatisk gjennom et koselig, sidescrollende trolllandskap inspirert av Romsdalen.
+Enkel nettprototype av et barnetegnespill for 3–6 år: tegn en figur på ett ark (med svakt synlige ledd), og se den gå gjennom et håndtegnet papirlandskap.
 
 ## Åpne
 
@@ -14,12 +14,14 @@ Laget for stående mobil (iPhone Safari). Fungerer også på datamaskin med mus.
 
 ## Slik virker det
 
-1. **Tegn** i feltene for hode, kropp, armer og bein. Streker klippes til feltet de starter i.
-2. Velg farge, tynn eller tykk pensel. Angre og visk ut finnes nederst.
-3. Trykk **Gå!** — figuren går av seg selv mot høyre. Bakgrunnen ruller forbi.
+1. **Tegn** på ett sammenhengende ark. Skjelettet er bare svake ledd (hode, skuldre, hofter, hale) med proporsjoner som en stående tegneseriehund. Ingen synlige bokser.
+2. Velg farge. Én tynn tusjstrek. Angre og visk ut finnes nederst.
+3. Trykk **Gå!** — figuren går av seg selv mot høyre gjennom et papirlandskap (kullhills, krusedulle-gress, trær og blomster).
 4. Trykk **Tegn** øverst til venstre for å tegne helten på nytt (strekene huskes).
 
-Hvis et felt er tomt, vises en enkel standardfigur der, så helten alltid kan gå.
+Hvis du ikke tegner noe, vises en enkel standardfigur så det likevel går an å gå.
+
+Strekene fordeles usynlig til nærmeste ledd, med overlapping ved leddene, slik at tegningen ser ut som ett bilde og kan animeres uten harde kutt.
 
 ## Kode
 
