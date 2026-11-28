@@ -4,7 +4,11 @@ Enkel nettprototype av et barnetegnespill for 3–6 år: tegn på et skjelett (s
 
 ## Åpne
 
-Åpne `index.html` i nettleseren, eller bruk den publiserte adressen (GitHub Pages).
+Åpne på telefonen:
+
+**https://epicpoul-boop.github.io/barnetegnespill-proto/**
+
+Kilde: [github.com/epicpoul-boop/barnetegnespill-proto](https://github.com/epicpoul-boop/barnetegnespill-proto). Du kan også åpne `index.html` direkte i nettleseren.
 
 Laget for stående mobil (iPhone Safari). Fungerer også på datamaskin med mus.
 
